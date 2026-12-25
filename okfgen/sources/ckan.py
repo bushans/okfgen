@@ -22,7 +22,8 @@ from typing import Dict, List, Optional
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from ..model import Bundle, Concept, LogEntry, make_source, slugify, utcnow_iso
+from ..model import (Bundle, Concept, LogEntry, make_source, slugify, unique_paths,
+                     utcnow_iso)
 from .base import Source, SourceError
 
 _PREFIX = "ckan:"
@@ -92,15 +93,15 @@ class CkanSource(Source):
         )
 
         resources = pkg.get("resources", [])
+        res_paths = unique_paths(
+            "resources", [slugify(r.get("name") or r.get("id")) for r in resources])
         body_lines: List[str] = []
         if pkg.get("notes"):
             body_lines += [pkg["notes"].strip(), ""]
         body_lines += ["# Schema", "", "Resources in this dataset:", ""]
-        for r in resources:
+        for r, path in zip(resources, res_paths):
             body_lines.append(
-                f"- [{r.get('name') or r.get('id')}]"
-                f"(/resources/{slugify(r.get('name') or r.get('id'))}.md) "
-                f"— {r.get('format', '?')}"
+                f"- [{r.get('name') or r.get('id')}](/{path}) — {r.get('format', '?')}"
             )
         body_lines += ["", "## Metadata", ""]
         if org:
@@ -126,8 +127,9 @@ class CkanSource(Source):
         ))
 
         n_schemas = 0
-        for r in resources:
-            concept, had_schema = self._resource_concept(slug, portal, r, pkg.get("metadata_modified"))
+        for r, path in zip(resources, res_paths):
+            concept, had_schema = self._resource_concept(
+                slug, portal, r, path, pkg.get("metadata_modified"))
             bundle.add(concept)
             n_schemas += 1 if had_schema else 0
 
@@ -138,7 +140,8 @@ class CkanSource(Source):
         ))
         return bundle
 
-    def _resource_concept(self, slug: str, portal: str, r: Dict, dataset_modified=None):
+    def _resource_concept(self, slug: str, portal: str, r: Dict, path: str,
+                          dataset_modified=None):
         rid = r.get("id", "")
         name = r.get("name") or rid
         body_parts: List[str] = []
@@ -179,7 +182,7 @@ class CkanSource(Source):
                 body_parts.append("_(DataStore schema unavailable for this resource.)_")
 
         return Concept(
-            path=f"resources/{slugify(name)}.md",
+            path=path,
             type="Data Resource",
             title=name,
             description=(r.get("description") or f"{r.get('format', 'data')} resource "

@@ -41,14 +41,27 @@ README_NAMES = ["README.md", "README.rst", "README.txt", "README", "readme.md"]
 DOC_SUFFIXES = {".md", ".markdown", ".mdx", ".rst"}
 
 
+def _is_regular_file(path: Path) -> bool:
+    """A real file, not a symlink: a scanned (possibly cloned, untrusted) tree
+    must never pull in content from outside itself via links."""
+    return path.is_file() and not path.is_symlink()
+
+
 def _iter_files(root: Path):
-    """Yield files under root, pruning ignored directories."""
+    """Yield regular files under root, pruning ignored directories and
+    anything reached through a symlink."""
+    root_real = root.resolve()
     for path in sorted(root.rglob("*")):
         rel_parts = path.relative_to(root).parts
         if any(part in IGNORE_DIRS for part in rel_parts):
             continue
-        if path.is_file():
-            yield path
+        if not _is_regular_file(path):
+            continue
+        try:
+            path.resolve().relative_to(root_real)  # also catches symlinked dirs
+        except ValueError:
+            continue
+        yield path
 
 
 def _read_text(path: Path, limit: int = 200_000) -> Optional[str]:
@@ -93,11 +106,11 @@ def _first_heading(md: str) -> Optional[str]:
 def _find_readme(root: Path) -> Optional[Path]:
     for name in README_NAMES:
         p = root / name
-        if p.is_file():
+        if _is_regular_file(p):
             return p
     # Case-insensitive fallback.
     for child in root.iterdir():
-        if child.is_file() and child.name.lower().startswith("readme"):
+        if _is_regular_file(child) and child.name.lower().startswith("readme"):
             return child
     return None
 
@@ -155,7 +168,7 @@ def _parse_dependencies(root: Path) -> List[Tuple[str, List[str]]]:
     found: List[Tuple[str, List[str]]] = []
 
     pkg = root / "package.json"
-    if pkg.is_file():
+    if _is_regular_file(pkg):
         text = _read_text(pkg) or "{}"
         try:
             data = json.loads(text)
@@ -167,7 +180,7 @@ def _parse_dependencies(root: Path) -> List[Tuple[str, List[str]]]:
             pass
 
     req = root / "requirements.txt"
-    if req.is_file():
+    if _is_regular_file(req):
         text = _read_text(req) or ""
         deps = [
             re.split(r"[<>=!~ \[]", ln.strip())[0]
@@ -179,7 +192,7 @@ def _parse_dependencies(root: Path) -> List[Tuple[str, List[str]]]:
             found.append(("requirements.txt (pip)", deps))
 
     pyproject = root / "pyproject.toml"
-    if pyproject.is_file():
+    if _is_regular_file(pyproject):
         text = _read_text(pyproject) or ""
         # Deliberately shallow TOML read to avoid a tomllib dependency on 3.9/3.10.
         deps = re.findall(r'["\']([A-Za-z0-9_.\-]+)\s*(?:[<>=!~;\[].*)?["\']', text)
@@ -189,14 +202,14 @@ def _parse_dependencies(root: Path) -> List[Tuple[str, List[str]]]:
             found.append(("pyproject.toml", deps[:60]))
 
     gomod = root / "go.mod"
-    if gomod.is_file():
+    if _is_regular_file(gomod):
         text = _read_text(gomod) or ""
         deps = re.findall(r"^\s+([^\s]+)\s+v[0-9]", text, re.MULTILINE)
         if deps:
             found.append(("go.mod", sorted(set(deps))))
 
     cargo = root / "Cargo.toml"
-    if cargo.is_file():
+    if _is_regular_file(cargo):
         text = _read_text(cargo) or ""
         m = re.search(r"\[dependencies\](.*?)(?:\n\[|\Z)", text, re.DOTALL)
         if m:

@@ -13,7 +13,8 @@ from __future__ import annotations
 from collections import OrderedDict
 from typing import Dict
 
-from ..model import Bundle, Concept, LogEntry, make_source, slugify, utcnow_iso
+from ..model import (Bundle, Concept, LogEntry, make_source, slugify, unique_paths,
+                     utcnow_iso)
 from .base import Source, SourceError
 
 _PREFIXES = ("firebase:", "fb:", "firestore:")
@@ -77,6 +78,7 @@ class FirebaseSource(Source):
                 f"No top-level Firestore collections found (or no access) in {project}."
             )
 
+        coll_paths = unique_paths("collections", [slugify(c.id) for c in collections])
         bundle.add(Concept(
             path="overview.md",
             type="Firebase Project",
@@ -85,12 +87,12 @@ class FirebaseSource(Source):
             resource=f"https://console.firebase.google.com/project/{project}/firestore",
             tags=["firebase", "firestore", "gcp"],
             body="# Schema\n\n" + "\n".join(
-                f"- [{c.id}](/collections/{slugify(c.id)}.md)" for c in collections
+                f"- [{c.id}](/{path})" for c, path in zip(collections, coll_paths)
             ),
         ))
 
-        for coll in collections:
-            bundle.add(self._collection_concept(project, coll, sample_size))
+        for coll, path in zip(collections, coll_paths):
+            bundle.add(self._collection_concept(project, coll, sample_size, path))
 
         bundle.log_entries.append(LogEntry(
             date=utcnow_iso()[:10],
@@ -99,7 +101,7 @@ class FirebaseSource(Source):
         ))
         return bundle
 
-    def _collection_concept(self, project: str, coll, sample_size: int) -> Concept:
+    def _collection_concept(self, project: str, coll, sample_size: int, path: str) -> Concept:
         # Deterministically infer a field -> set-of-types map by sampling docs.
         field_types: "OrderedDict[str, set]" = OrderedDict()
         doc_count = 0
@@ -115,7 +117,7 @@ class FirebaseSource(Source):
         except Exception as exc:
             # Surface as a note rather than failing the whole bundle.
             return Concept(
-                path=f"collections/{slugify(coll.id)}.md",
+                path=path,
                 type="Firestore Collection",
                 title=coll.id,
                 description=f"Collection `{coll.id}` (could not sample: {exc}).",
@@ -133,7 +135,7 @@ class FirebaseSource(Source):
 
         resource = f"https://console.firebase.google.com/project/{project}/firestore/data/{coll.id}"
         return Concept(
-            path=f"collections/{slugify(coll.id)}.md",
+            path=path,
             type="Firestore Collection",
             title=coll.id,
             description=f"Collection `{coll.id}` — {doc_count} document(s) sampled, "

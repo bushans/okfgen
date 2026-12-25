@@ -7,10 +7,29 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from ..model import Bundle
 from .base import Source, SourceError
 from .scan import scan_directory
+
+
+def _redact(url: str) -> str:
+    """Drop `user:token@` from a URL so credentials are only ever passed to
+    `git clone` and never written to the bundle or an error message."""
+    parts = urlsplit(url)
+    if parts.scheme and "@" in parts.netloc:
+        return urlunsplit(parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]))
+    return url
+
+
+def _scrub(text: str, url: str) -> str:
+    """Remove the credentials of `url` from arbitrary text (e.g. git stderr)."""
+    safe = _redact(url)
+    if safe == url:
+        return text
+    userinfo = urlsplit(url).netloc.rsplit("@", 1)[0]
+    return text.replace(url, safe).replace(userinfo, "***")
 
 # Recognize common git remote spellings.
 _GIT_URL_RE = re.compile(
@@ -60,25 +79,25 @@ class GitSource(Source):
                 ["git", "clone", "--depth", "1", "--quiet", url, str(clone_dir)],
                 capture_output=True, text=True, timeout=self.options.get("timeout", 300),
             )
+            safe_url = _redact(url)
             if proc.returncode != 0:
-                raise SourceError(
-                    f"git clone failed for {url}:\n{proc.stderr.strip() or proc.stdout.strip()}"
-                )
+                detail = _scrub(proc.stderr.strip() or proc.stdout.strip(), url)
+                raise SourceError(f"git clone failed for {safe_url}:\n{detail}")
             bundle = scan_directory(
                 clone_dir,
                 title=name,
-                source_label=url,
-                resource_base=self._web_resource_base(url),
+                source_label=safe_url,
+                resource_base=self._web_resource_base(safe_url),
             )
             return bundle
         except subprocess.TimeoutExpired:
-            raise SourceError(f"git clone timed out for {url}")
+            raise SourceError(f"git clone timed out for {_redact(url)}")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     def _web_resource_base(self, url: str) -> str:
         """Best-effort https browse URL for building `resource` links."""
-        u = url
+        u = _redact(url)
         if u.startswith("git@"):
             host, _, path = u[4:].partition(":")
             u = f"https://{host}/{path}"

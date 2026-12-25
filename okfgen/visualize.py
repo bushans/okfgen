@@ -9,10 +9,13 @@ build step — the bundle data is embedded as JSON and nothing leaves the page.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Optional
 
 from .consumer import LoadedBundle, load_bundle
+
+_HTTP_URL = re.compile(r"^https?://", re.IGNORECASE)
 
 
 def build_graph_data(bundle: LoadedBundle) -> dict:
@@ -29,6 +32,9 @@ def build_graph_data(bundle: LoadedBundle) -> dict:
             "type": c.type,
             "description": c.description,
             "resource": c.resource,
+            # Only http(s) resources become clickable; anything else (e.g. a
+            # `javascript:` URL from a third-party bundle) is shown as text.
+            "resource_url": c.resource if _HTTP_URL.match(c.resource or "") else "",
             "tags": c.tags,
             "degree": degree.get(c.path, 0),
         }
@@ -214,7 +220,8 @@ _TEMPLATE = r"""<!DOCTYPE html>
     const li = arr => arr.length? '<ul>'+arr.map(t=>`<li><a data-id="${enc(t.id)}">${esc(t.title)}</a></li>`).join('')+'</ul>' : '<div style="color:var(--muted)">none</div>';
     d.innerHTML = `<span class="t">${esc(n.type)}</span><h2>${esc(n.title)}</h2>`
       + `<div>${esc(n.description||'')}</div>`
-      + (n.resource? `<div style="margin:8px 0"><a href="${esc(n.resource)}" target="_blank" rel="noopener">${esc(n.resource)}</a></div>`:'')
+      + (n.resource_url? `<div style="margin:8px 0"><a href="${esc(n.resource_url)}" target="_blank" rel="noopener">${esc(n.resource_url)}</a></div>`
+         : n.resource? `<div style="margin:8px 0;color:var(--muted)">${esc(n.resource)}</div>`:'')
       + (n.tags&&n.tags.length? `<div class="tags">${n.tags.map(t=>`<span>${esc(t)}</span>`).join('')}</div>`:'')
       + `<div style="margin-top:8px"><b>Links to</b> ${li(outs)}</div>`
       + `<div><b>Referenced by</b> ${li(ins)}</div>`

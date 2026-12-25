@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from typing import List
 
-from ..model import Bundle, Concept, LogEntry, make_source, slugify, utcnow_iso
+from ..model import (Bundle, Concept, LogEntry, make_source, slugify, unique_paths,
+                     utcnow_iso)
 from .base import Source, SourceError
 
 _PREFIXES = ("bq:", "bigquery:")
@@ -77,15 +78,21 @@ class BigQuerySource(Source):
         ))
 
         n_tables = 0
-        for ds_ref in datasets:
+        ds_paths = unique_paths("datasets", [slugify(d.dataset_id) for d in datasets])
+        tables_taken: List[str] = []
+        for ds_ref, ds_path in zip(datasets, ds_paths):
             ds_id = ds_ref.dataset_id
             if dataset_slug and ds_id != dataset_slug:
                 continue
             dataset = client.get_dataset(ds_ref.reference)
             tables = list(client.list_tables(dataset.reference))
+            t_paths = unique_paths(
+                "tables", [f"{slugify(ds_id)}-{slugify(t.table_id)}" for t in tables],
+                taken=tables_taken)
+            tables_taken = tables_taken + t_paths
 
             bundle.add(Concept(
-                path=f"datasets/{slugify(ds_id)}.md",
+                path=ds_path,
                 type="BigQuery Dataset",
                 title=ds_id,
                 description=(dataset.description or f"Dataset `{ds_id}`.")[:200],
@@ -93,14 +100,13 @@ class BigQuerySource(Source):
                 tags=["bigquery", "dataset"],
                 extra={"location": dataset.location} if dataset.location else {},
                 body="# Schema\n\n" + "\n".join(
-                    f"- [{t.table_id}](/tables/{slugify(ds_id)}-{slugify(t.table_id)}.md)"
-                    for t in tables
+                    f"- [{t.table_id}](/{path})" for t, path in zip(tables, t_paths)
                 ) if tables else "No tables in this dataset.",
             ))
 
-            for t in tables:
+            for t, path in zip(tables, t_paths):
                 table = client.get_table(t.reference)
-                bundle.add(self._table_concept(project, ds_id, table))
+                bundle.add(self._table_concept(project, ds_id, table, path))
                 n_tables += 1
 
         bundle.log_entries.append(LogEntry(
@@ -110,7 +116,7 @@ class BigQuerySource(Source):
         ))
         return bundle
 
-    def _table_concept(self, project: str, ds_id: str, table) -> Concept:
+    def _table_concept(self, project: str, ds_id: str, table, path: str) -> Concept:
         rows: List[str] = ["# Schema", "", "| Column | Type | Mode | Description |", "|---|---|---|---|"]
         for fld in table.schema:
             desc = (fld.description or "").replace("|", "\\|")
@@ -133,7 +139,7 @@ class BigQuerySource(Source):
         )
         modified = getattr(table, "modified", None)
         return Concept(
-            path=f"tables/{slugify(ds_id)}-{slugify(table.table_id)}.md",
+            path=path,
             type="BigQuery Table",
             title=f"{ds_id}.{table.table_id}",
             description=(table.description or f"Table `{ds_id}.{table.table_id}`.")[:200],

@@ -1,0 +1,262 @@
+"""Regression tests for the release-blocking review findings (Batch A, items 3-8)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from okfgen import yamlfm
+from okfgen.consumer import load_bundle
+from okfgen.mcp_server import generate_bundle, make_skill
+from okfgen.model import Bundle, Concept, write_bundle
+from okfgen.sources import SourceError
+from okfgen.sources import git as git_mod
+from okfgen.sources.bigquery import BigQuerySource
+from okfgen.sources.ckan import CkanSource
+from okfgen.sources.firebase import FirebaseSource
+from okfgen.sources.scan import scan_directory
+from okfgen.validate import validate_bundle
+from okfgen.visualize import build_graph_data
+
+SECRET = "ghp_SECRET123"
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+# --- item 3: one malformed file must not crash a command --------------------
+
+needs_pyyaml = pytest.mark.skipif(yamlfm._pyyaml is None, reason="PyYAML not installed")
+
+
+@needs_pyyaml
+def test_validate_survives_malformed_root_index(tmp_path):
+    _write(tmp_path / "index.md", "---\nokf_version: [unclosed\n---\n# Index\n")
+    _write(tmp_path / "c.md", "---\ntype: Thing\n---\nbody\n")
+    result = validate_bundle(str(tmp_path))
+    assert result.conformant  # reserved index.md is not a concept
+    assert any("index.md" in i.file for i in result.issues)
+
+
+@needs_pyyaml
+def test_load_bundle_skips_unparseable_concept(tmp_path):
+    _write(tmp_path / "good.md", "---\ntype: Thing\ntitle: Good\n---\nbody\n")
+    _write(tmp_path / "bad.md", "---\ntype: [unclosed\n---\nbody\n")
+    bundle = load_bundle(str(tmp_path))
+    assert [c.path for c in bundle.concepts] == ["good.md"]
+    assert bundle.skipped == ["bad.md"]
+
+
+def test_load_bundle_tolerates_scalar_tags(tmp_path):
+    _write(tmp_path / "c.md", "---\ntype: Thing\ntags: 5\n---\nbody\n")
+    assert load_bundle(str(tmp_path)).concepts[0].tags == ["5"]
+
+
+# --- item 4: credentials in git URLs never reach the bundle -----------------
+
+def test_web_resource_base_strips_credentials():
+    url = f"https://{SECRET}@github.com/o/r.git"
+    base = git_mod.GitSource(url)._web_resource_base(url)
+    assert SECRET not in base
+    assert base == "https://github.com/o/r/blob/HEAD"
+
+
+def _fake_clone(returncode=0, stderr=""):
+    def run(cmd, **kwargs):
+        if returncode == 0:
+            _write(Path(cmd[-1]) / "README.md", "# Repo\n\nHello.\n")
+        return subprocess.CompletedProcess(cmd, returncode, stdout="", stderr=stderr)
+    return run
+
+
+def test_git_bundle_contains_no_credentials(monkeypatch):
+    monkeypatch.setattr(git_mod.shutil, "which", lambda _: "git")
+    monkeypatch.setattr(git_mod.subprocess, "run", _fake_clone())
+    bundle = git_mod.GitSource(f"https://user:{SECRET}@github.com/o/r.git").build()
+    assert SECRET not in bundle.source
+    for c in bundle.concepts:
+        assert SECRET not in c.render()
+
+
+def test_git_clone_error_redacts_credentials(monkeypatch):
+    url = f"https://{SECRET}@github.com/o/r.git"
+    monkeypatch.setattr(git_mod.shutil, "which", lambda _: "git")
+    monkeypatch.setattr(git_mod.subprocess, "run",
+                        _fake_clone(128, f"fatal: repository '{url}' not found"))
+    with pytest.raises(SourceError) as err:
+        git_mod.GitSource(url).build()
+    assert SECRET not in str(err.value)
+
+
+# --- item 5: symlinks are not followed out of the scanned tree --------------
+
+def test_scan_ignores_symlinks(tmp_path):
+    outside = tmp_path / "outside"
+    _write(outside / "secret.md", "# Secret\n\nTOP-SECRET-CONTENT\n")
+    root = tmp_path / "repo"
+    _write(root / "README.md", "# Repo\n")
+    (root / "docs").mkdir()
+    try:
+        os.symlink(outside / "secret.md", root / "docs" / "leak.md")
+        os.symlink(outside, root / "linked", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not supported here")
+    bundle = scan_directory(root, title="repo", source_label="repo")
+    assert all("TOP-SECRET-CONTENT" not in c.body for c in bundle.concepts)
+
+
+# --- item 6: slug collisions never overwrite concepts ------------------------
+
+class _StubCkan(CkanSource):
+    def _api(self, action, **params):
+        if action == "package_show":
+            return {"title": "T", "resources": [
+                {"id": "a", "name": "Data", "format": "CSV", "url": "https://p/a.csv"},
+                {"id": "b", "name": "Data", "format": "JSON", "url": "https://p/b.json"},
+            ]}
+        raise AssertionError(action)
+
+
+def _assert_links_resolve(bundle: Bundle) -> None:
+    paths = {c.path for c in bundle.concepts}
+    for c in bundle.concepts:
+        for target in __import__("re").findall(r"\]\(/([^)]+)\)", c.body):
+            assert target in paths, f"{c.path} links to missing {target}"
+
+
+def test_ckan_duplicate_resource_names_keep_both():
+    bundle = _StubCkan("ckan:https://p/dataset/x").build()
+    res = sorted(c.path for c in bundle.concepts if c.path.startswith("resources/"))
+    assert res == ["resources/data-1.md", "resources/data.md"]
+    _assert_links_resolve(bundle)
+
+
+def _install_fake_module(monkeypatch, name, module):
+    google = types.ModuleType("google")
+    cloud = types.ModuleType("google.cloud")
+    google.cloud = cloud
+    setattr(cloud, name, module)
+    monkeypatch.setitem(sys.modules, "google", google)
+    monkeypatch.setitem(sys.modules, "google.cloud", cloud)
+    monkeypatch.setitem(sys.modules, f"google.cloud.{name}", module)
+
+
+def test_bigquery_case_colliding_datasets_keep_both(monkeypatch):
+    def table(tid):
+        field = types.SimpleNamespace(name="id", field_type="STRING", mode="REQUIRED",
+                                      description="key | id")
+        t = types.SimpleNamespace(table_id=tid, description=None, schema=[field], num_rows=3,
+                                  num_bytes=10, table_type="TABLE",
+                                  modified=dt.datetime(2026, 1, 2, tzinfo=dt.timezone.utc))
+        t.reference = t
+        return t
+
+    def dataset(did):
+        d = types.SimpleNamespace(dataset_id=did, description=None, location="US")
+        d.reference = d
+        return d
+
+    tables = {"Sales": [table("orders")], "sales": [table("orders")]}
+
+    class Client:
+        def __init__(self, project):
+            pass
+
+        def list_datasets(self, project):
+            return [dataset("Sales"), dataset("sales")]
+
+        def get_dataset(self, ref):
+            return ref
+
+        def list_tables(self, ref):
+            return tables[ref.dataset_id]
+
+        def get_table(self, ref):
+            return ref
+
+    _install_fake_module(monkeypatch, "bigquery", types.SimpleNamespace(Client=Client))
+    bundle = BigQuerySource("bq:proj").build()
+    paths = [c.path for c in bundle.concepts]
+    assert len(paths) == len(set(paths)) == 5  # overview + 2 datasets + 2 tables
+    _assert_links_resolve(bundle)
+    table_concept = next(c for c in bundle.concepts if c.path.startswith("tables/"))
+    assert table_concept.sources[0]["last_modified"] == "2026-01-02T00:00:00+00:00"
+
+
+def test_firebase_case_colliding_collections_keep_both(monkeypatch):
+    class Coll:
+        def __init__(self, cid):
+            self.id = cid
+
+        def limit(self, n):
+            return self
+
+        def stream(self):
+            doc = types.SimpleNamespace(id="d1", to_dict=lambda: {"name": "x", "age": 3})
+            return [doc]
+
+    class Client:
+        def __init__(self, project):
+            pass
+
+        def collections(self):
+            return [Coll("Users"), Coll("users")]
+
+    _install_fake_module(monkeypatch, "firestore", types.SimpleNamespace(Client=Client))
+    bundle = FirebaseSource("firebase:proj").build()
+    colls = sorted(c.path for c in bundle.concepts if c.path.startswith("collections/"))
+    assert colls == ["collections/users-1.md", "collections/users.md"]
+    _assert_links_resolve(bundle)
+
+
+# --- item 7: visualizer only links http(s) resources -------------------------
+
+def test_graph_data_drops_non_http_resource_links(tmp_path):
+    b = Bundle(title="v")
+    b.add(Concept(path="bad.md", type="T", title="bad", resource="javascript:alert(1)"))
+    b.add(Concept(path="ok.md", type="T", title="ok", resource="https://example.com"))
+    write_bundle(b, tmp_path / "b")
+    nodes = {n["id"]: n for n in build_graph_data(load_bundle(str(tmp_path / "b")))["nodes"]}
+    assert nodes["bad.md"]["resource_url"] == ""
+    assert nodes["ok.md"]["resource_url"] == "https://example.com"
+
+
+def test_visualizer_template_links_only_resource_url():
+    src = Path(__file__).resolve().parent.parent.joinpath("okfgen", "visualize.py").read_text(encoding="utf-8")
+    assert 'href="${esc(n.resource)}"' not in src
+    assert "n.resource_url" in src
+
+
+# --- item 8: MCP tools do not overwrite unless asked -------------------------
+
+SCHEMA = ('{"project":"p","datasets":[{"id":"s","tables":[{"name":"t","columns":'
+          '[{"name":"id","type":"STRING"}]}]}]}')
+
+
+def test_mcp_generate_refuses_nonempty_dir_by_default(tmp_path):
+    schema = tmp_path / "s.json"
+    schema.write_text(SCHEMA, encoding="utf-8")
+    out = tmp_path / "out"
+    _write(out / "index.md", "KEEP ME")
+    msg = generate_bundle(f"schema:{schema}", out_dir=str(out))
+    assert msg.startswith("error:")
+    assert (out / "index.md").read_text(encoding="utf-8") == "KEEP ME"
+    assert "Generated" in generate_bundle(f"schema:{schema}", out_dir=str(out), overwrite=True)
+
+
+def test_mcp_skill_refuses_nonempty_dir_by_default(tmp_path):
+    schema = tmp_path / "s.json"
+    schema.write_text(SCHEMA, encoding="utf-8")
+    out = tmp_path / "skill"
+    _write(out / "SKILL.md", "KEEP ME")
+    assert make_skill(f"schema:{schema}", out_dir=str(out)).startswith("error:")
+    assert (out / "SKILL.md").read_text(encoding="utf-8") == "KEEP ME"
+    assert "Wrote skill" in make_skill(f"schema:{schema}", out_dir=str(out), overwrite=True)

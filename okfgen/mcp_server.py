@@ -38,13 +38,14 @@ SERVER_NAME = "okfgen"
 # --- tool implementations (framework-agnostic) ------------------------------
 
 def generate_bundle(source: str, out_dir: Optional[str] = None,
-                    source_type: Optional[str] = None) -> str:
+                    source_type: Optional[str] = None, overwrite: bool = False) -> str:
     """Generate an OKF bundle from a source and write it to disk.
 
     `source` is a git URL, local path, `schema:FILE`, `bq:PROJECT`,
     `firebase:PROJECT`, `ckan:URL`, `socrata:URL`, or an https docs URL.
     `source_type` optionally forces the adapter (local, git, web, schema,
-    bigquery, firebase, ckan, socrata). Returns the output path and a listing
+    bigquery, firebase, ckan, socrata). Refuses to write into a non-empty
+    `out_dir` unless `overwrite` is true. Returns the output path and a listing
     of the concepts produced.
     """
     try:
@@ -53,7 +54,10 @@ def generate_bundle(source: str, out_dir: Optional[str] = None,
     except SourceError as exc:
         return f"error: {exc}"
     out = out_dir or f"{slugify(bundle.title)}-okf"
-    stats = write_bundle(bundle, Path(out), overwrite=True)
+    try:
+        stats = write_bundle(bundle, Path(out), overwrite=overwrite)
+    except FileExistsError as exc:
+        return f"error: {exc} Pass overwrite=true to replace it."
     lines = [
         f"Generated OKF bundle at '{out}' — {stats['concepts']} concept(s), "
         f"source type: {src.kind}.",
@@ -118,17 +122,20 @@ def visualize_bundle(bundle_dir: str, out_path: Optional[str] = None) -> str:
 
 
 def make_skill(source: str, out_dir: Optional[str] = None,
-               name: Optional[str] = None) -> str:
+               name: Optional[str] = None, overwrite: bool = False) -> str:
     """Turn a source or bundle into an Agent Skill folder (SKILL.md + reference/).
 
-    `source` is any okfgen source or an existing bundle directory. Returns the
+    `source` is any okfgen source or an existing bundle directory. Refuses to
+    write into a non-empty `out_dir` unless `overwrite` is true. Returns the
     skill path and the generated `name`/`description`.
     """
     from .skill import build_skill
     from .model import slugify
     out = out_dir or f"{slugify(name or 'okf')}-skill"
     try:
-        result = build_skill(source, out, name=name, overwrite=True)
+        result = build_skill(source, out, name=name, overwrite=overwrite)
+    except FileExistsError as exc:
+        return f"error: {exc} Pass overwrite=true to replace it."
     except (FileNotFoundError, ValueError, SourceError) as exc:
         return f"error: {exc}"
     return (f"Wrote skill '{result.name}' to {result.out_dir} "

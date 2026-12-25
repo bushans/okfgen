@@ -33,7 +33,8 @@ import re
 from pathlib import Path
 from typing import Dict, List
 
-from ..model import Bundle, Concept, LogEntry, make_source, slugify, utcnow_iso
+from ..model import (Bundle, Concept, LogEntry, make_source, slugify, unique_paths,
+                     utcnow_iso)
 from .base import Source, SourceError
 
 _PREFIX = "schema:"
@@ -91,6 +92,8 @@ class SchemaSource(Source):
         datasets = data.get("datasets") or []
         if not datasets:
             raise SourceError("Schema has no 'datasets'.")
+        ds_ids = [ds.get("id") or "dataset" for ds in datasets]
+        ds_paths = unique_paths("datasets", [slugify(d) for d in ds_ids])
 
         bundle.add(Concept(
             path="overview.md",
@@ -101,28 +104,31 @@ class SchemaSource(Source):
             tags=["database", "catalog"],
             sources=[make_source(console, id="database", title=title)] if console else [],
             body="# Schema\n\n" + "\n".join(
-                f"- [{d.get('id')}](/datasets/{slugify(d.get('id',''))}.md)" for d in datasets
+                f"- [{ds_id}](/{path})" for ds_id, path in zip(ds_ids, ds_paths)
             ),
         ))
 
         n_tables = 0
-        for ds in datasets:
-            ds_id = ds.get("id") or "dataset"
+        tables_taken: List[str] = []
+        for ds, ds_id, ds_path in zip(datasets, ds_ids, ds_paths):
             tables = ds.get("tables") or []
+            t_paths = unique_paths(
+                "tables", [f"{slugify(ds_id)}-{slugify(t.get('name') or 'table')}" for t in tables],
+                taken=tables_taken)
+            tables_taken = tables_taken + t_paths
             bundle.add(Concept(
-                path=f"datasets/{slugify(ds_id)}.md",
+                path=ds_path,
                 type="Dataset",
                 title=ds_id,
                 description=(ds.get("description") or f"Dataset `{ds_id}`.")[:200],
                 resource=ds.get("resource", ""),
                 tags=["database", "dataset"],
                 body="# Schema\n\n" + ("\n".join(
-                    f"- [{t.get('name')}](/tables/{slugify(ds_id)}-{slugify(t.get('name',''))}.md)"
-                    for t in tables
+                    f"- [{t.get('name')}](/{path})" for t, path in zip(tables, t_paths)
                 ) or "No tables."),
             ))
-            for t in tables:
-                bundle.add(self._table_concept(ds_id, t))
+            for t, path in zip(tables, t_paths):
+                bundle.add(self._table_concept(ds_id, t, path))
                 n_tables += 1
 
         bundle.log_entries.append(LogEntry(
@@ -131,7 +137,7 @@ class SchemaSource(Source):
         ))
         return bundle
 
-    def _table_concept(self, ds_id: str, table: Dict) -> Concept:
+    def _table_concept(self, ds_id: str, table: Dict, path: str) -> Concept:
         name = table.get("name") or "table"
         cols = table.get("columns") or []
         rows = ["# Schema", "", "| Column | Type | Mode | Description |", "|---|---|---|---|"]
@@ -147,7 +153,7 @@ class SchemaSource(Source):
         if meta:
             body = "# Examples\n\n" + "\n".join(meta) + "\n\n" + body
         return Concept(
-            path=f"tables/{slugify(ds_id)}-{slugify(name)}.md",
+            path=path,
             type="Table",
             title=f"{ds_id}.{name}",
             description=(table.get("description") or f"Table `{ds_id}.{name}`.")[:200],

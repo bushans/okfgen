@@ -92,6 +92,11 @@ def validate_bundle(bundle_dir: str) -> ValidationResult:
             declared = str(yamlfm.parse(fm_raw).get("okf_version", "")).strip() if fm_raw else ""
         except (OSError, UnicodeDecodeError):
             declared = ""
+        except yamlfm.FrontmatterError as exc:
+            declared = ""
+            result.issues.append(Issue(
+                "warning", "index.md", f"Root index frontmatter is not parseable YAML: {exc}",
+            ))
         dt, st = _version_tuple(declared), _version_tuple(OKF_VERSION)
         if dt and st and dt > st:
             result.issues.append(Issue(

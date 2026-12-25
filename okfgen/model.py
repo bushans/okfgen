@@ -6,7 +6,7 @@ import datetime as _dt
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from . import OKF_VERSION, __version__
 from . import yamlfm
@@ -140,16 +140,34 @@ class Bundle:
 
     def unique_path(self, directory: str, slug: str) -> str:
         """Return a bundle-relative .md path that doesn't collide."""
-        base = slug or "concept"
-        directory = directory.strip("/")
-        used = self.used_paths()
-        n = 0
-        while True:
-            name = base if n == 0 else f"{base}-{n}"
-            path = f"{directory}/{name}.md" if directory else f"{name}.md"
-            if path not in used and Path(path).name not in RESERVED_FILENAMES:
-                return path
-            n += 1
+        return _free_path(directory, slug, self.used_paths())
+
+
+def _free_path(directory: str, slug: str, used: Set[str]) -> str:
+    """First `<directory>/<slug>[-N].md` not in `used` and not a reserved name."""
+    base = slug or "concept"
+    directory = directory.strip("/")
+    n = 0
+    while True:
+        name = base if n == 0 else f"{base}-{n}"
+        path = f"{directory}/{name}.md" if directory else f"{name}.md"
+        if path not in used and Path(path).name not in RESERVED_FILENAMES:
+            return path
+        n += 1
+
+
+def unique_paths(directory: str, slugs: Iterable[str],
+                 taken: Iterable[str] = ()) -> List[str]:
+    """Collision-free paths for `slugs`, in order. Producers precompute these so
+    two sources whose names slugify alike (e.g. "Data" twice, or "Users" vs
+    "users") get distinct concepts and links can point at the right one."""
+    used = set(taken)
+    paths: List[str] = []
+    for slug in slugs:
+        path = _free_path(directory, slug, used)
+        used.add(path)
+        paths.append(path)
+    return paths
 
 
 def render_root_index(bundle: Bundle) -> str:

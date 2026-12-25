@@ -46,6 +46,9 @@ class LoadedBundle:
     directory: Path
     concepts: List[LoadedConcept]
     okf_version: str = ""
+    # Files whose frontmatter could not be parsed; skipped rather than fatal,
+    # since consumers must tolerate imperfect bundles.
+    skipped: List[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.by_path: Dict[str, LoadedConcept] = {c.path: c for c in self.concepts}
@@ -106,6 +109,7 @@ def load_bundle(bundle_dir: str) -> LoadedBundle:
         raise FileNotFoundError(f"Bundle directory not found: {root}")
 
     concepts: List[LoadedConcept] = []
+    skipped: List[str] = []
     okf_version = ""
 
     for path in sorted(root.rglob("*.md")):
@@ -114,7 +118,11 @@ def load_bundle(bundle_dir: str) -> LoadedBundle:
         rel = path.relative_to(root).as_posix()
         text = path.read_text(encoding="utf-8", errors="replace")
         raw_fm, body = yamlfm.split_frontmatter(text)
-        fm = yamlfm.parse(raw_fm) if raw_fm else {}
+        try:
+            fm = yamlfm.parse(raw_fm) if raw_fm else {}
+        except yamlfm.FrontmatterError:
+            skipped.append(rel)
+            continue
 
         if path.name in RESERVED_FILENAMES:
             if path.name == "index.md" and isinstance(fm.get("okf_version"), (str, int, float)):
@@ -136,7 +144,7 @@ def load_bundle(bundle_dir: str) -> LoadedBundle:
                 internal.append(resolved)
 
         tags = fm.get("tags") or []
-        if isinstance(tags, str):
+        if not isinstance(tags, list):
             tags = [tags]
 
         # OKF v0.2 records last-change as `generated.at`; fall back to the
@@ -158,4 +166,5 @@ def load_bundle(bundle_dir: str) -> LoadedBundle:
             external_links=list(dict.fromkeys(external)),
         ))
 
-    return LoadedBundle(directory=root, concepts=concepts, okf_version=okf_version)
+    return LoadedBundle(directory=root, concepts=concepts, okf_version=okf_version,
+                        skipped=skipped)
