@@ -1,0 +1,128 @@
+"""Round-trip tests for the hand-rolled YAML emitter and the fallback parser.
+
+Every case runs twice: once with PyYAML (when installed) and once with the
+zero-dependency fallback parser, which is what users without PyYAML get.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from okfgen import yamlfm
+from okfgen.model import Concept, make_source
+
+
+@pytest.fixture(params=["pyyaml", "fallback"])
+def parser_mode(request, monkeypatch):
+    if request.param == "pyyaml":
+        if yamlfm._pyyaml is None:
+            pytest.skip("PyYAML not installed")
+    else:
+        monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    return request.param
+
+
+def _roundtrip(frontmatter):
+    raw, _ = yamlfm.split_frontmatter(yamlfm.dump_document(frontmatter, "body"))
+    return yamlfm.parse(raw)
+
+
+TRICKY_STRINGS = [
+    "plain",
+    "Sales # 2024",
+    "on", "Off", "y", "N", "yes", "No", "~", "null",
+    "2024-01-01",
+    "2024-01-01T10:00:00Z",
+    "line1\nline2",
+    "a\n---\nb",
+    "cr\rhere",
+    "form\x0cfeed",
+    "esc\x1bseq",
+    'quote "inside"',
+    "back\\slash",
+    "tab\there",
+    "colon: here",
+    "  lead",
+    "trail  ",
+    "#hash",
+    "- dash",
+    "0.1",
+    "12",
+    "",
+    "émoji ✓",
+]
+
+
+@pytest.mark.parametrize("value", TRICKY_STRINGS)
+def test_string_values_roundtrip_unchanged(parser_mode, value):
+    parsed = _roundtrip({"type": "T", "description": value})
+    assert parsed["description"] == value
+    assert parsed["type"] == "T"
+
+
+def test_emitted_scalars_stay_on_one_line():
+    # A newline inside a value must never produce a bare `---` line that would
+    # terminate the frontmatter block early.
+    doc = yamlfm.dump_document({"type": "T", "description": "a\n---\nb"}, "body")
+    assert doc.count("\n---\n") == 1  # only the real closing delimiter
+
+
+def test_concept_frontmatter_roundtrips(parser_mode):
+    concept = Concept(
+        path="tables/orders.md", type="Table", title="Orders: daily # snapshot",
+        description="One row per order.", resource="https://example.com/orders",
+        tags=["sales", "on"], timestamp="2026-04-15T00:00:00Z",
+        sources=[
+            make_source("https://example.com/orders", id="tbl", title="SRC TITLE",
+                        author="team:sales", usage_count=5000,
+                        last_modified="2026-04-15"),
+            make_source("https://example.com/docs", title="Docs"),
+        ],
+    )
+    raw, _ = yamlfm.split_frontmatter(concept.render())
+    fm = yamlfm.parse(raw)
+
+    assert fm["type"] == "Table"
+    assert fm["title"] == "Orders: daily # snapshot"  # not overwritten by a source title
+    assert fm["tags"] == ["sales", "on"]
+    assert fm["sources"] == [
+        {"resource": "https://example.com/orders", "id": "tbl", "title": "SRC TITLE",
+         "author": "team:sales", "usage_count": 5000,
+         "last_modified": "2026-04-15T00:00:00Z"},
+        {"resource": "https://example.com/docs", "title": "Docs"},
+    ]
+    assert fm["generated"]["at"] == "2026-04-15T00:00:00Z"
+    assert fm["generated"]["by"].startswith("okfgen/")
+    assert "id" not in fm and "by" not in fm  # nested keys not lifted to top level
+
+
+def test_fallback_parses_flow_mapping_and_comments(monkeypatch):
+    monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    fm = yamlfm.parse(
+        "type: Metric\n"
+        "usage_window: { from: 2026-06-01T00:00:00Z, to: 2026-06-30T00:00:00Z }\n"
+        "stale_after: 2026-09-23T00:00:00Z   # content is stale after this\n"
+        'tags: ["a, b", c]\n'
+        "count: 42\n"
+        "ratio: 0.5\n"
+        "flag: true\n"
+        "nothing: null\n"
+    )
+    assert fm["usage_window"] == {"from": "2026-06-01T00:00:00Z", "to": "2026-06-30T00:00:00Z"}
+    assert fm["stale_after"] == "2026-09-23T00:00:00Z"
+    assert fm["tags"] == ["a, b", "c"]
+    assert fm["count"] == 42 and fm["ratio"] == 0.5
+    assert fm["flag"] is True and fm["nothing"] is None
+
+
+def test_fallback_parses_nested_block_mapping(monkeypatch):
+    monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    fm = yamlfm.parse("type: T\ngenerated:\n  by: okfgen/1\n  at: \"2026-01-01T00:00:00Z\"\ntitle: x\n")
+    assert fm == {"type": "T", "generated": {"by": "okfgen/1", "at": "2026-01-01T00:00:00Z"}, "title": "x"}
+
+
+def test_parse_raises_frontmatter_error_on_invalid_yaml():
+    if yamlfm._pyyaml is None:
+        pytest.skip("PyYAML not installed")
+    with pytest.raises(yamlfm.FrontmatterError):
+        yamlfm.parse("type: [unclosed")

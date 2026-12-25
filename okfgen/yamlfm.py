@@ -1,10 +1,11 @@
 """Minimal, dependency-free YAML frontmatter emit/parse.
 
 The generator only ever emits a small, well-defined subset of YAML (scalars,
-flat lists, and lists of scalars), so we hand-roll a deterministic emitter
-instead of pulling in a dependency. For *parsing* (used by the validator, which
-must tolerate arbitrary producer frontmatter) we prefer PyYAML when installed
-and fall back to a small parser that covers the common OKF cases.
+lists, one-level mappings, and lists of mappings), so we hand-roll a
+deterministic emitter instead of pulling in a dependency. For *parsing* (used
+by consumers and the validator, which must tolerate arbitrary producer
+frontmatter) we prefer PyYAML when installed and fall back to a small parser
+that covers the YAML subset OKF bundles use, including okfgen's own output.
 """
 
 from __future__ import annotations
@@ -37,23 +38,41 @@ _PREFERRED_ORDER = [
 ]
 
 
+# Plain scalars YAML 1.1 readers (incl. PyYAML) would turn into bool/null.
+_YAML11_SPECIAL = {"true", "false", "null", "yes", "no", "on", "off", "y", "n", "~"}
+_DATEISH = _re.compile(r"^\d{4}-\d{2}-\d{2}")
+# Control characters plus the extra line breaks YAML recognizes (NEL, LS, PS).
+_UNSAFE_CHARS = _re.compile("[\x00-\x1f\x7f\x85\u2028\u2029]")
+_SIMPLE_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+
+
 def _needs_quoting(s: str) -> bool:
-    if s == "":
-        return True
-    if s != s.strip():
+    if s == "" or s != s.strip():
         return True
     # Characters/prefixes that would confuse a YAML reader.
     if s[0] in "!&*?|>%@`\"'#,[]{}-":
         return True
-    if any(c in s for c in [":", "\n", "\t"]):
+    if ":" in s or " #" in s or _UNSAFE_CHARS.search(s):
         return True
-    if s.lower() in {"true", "false", "null", "yes", "no", "~"}:
+    if s.lower() in _YAML11_SPECIAL:
         return True
-    # Quote number-looking strings so a stored string (e.g. version "0.1") is
-    # not silently coerced to int/float on parse.
-    if _NUMBERISH.match(s):
-        return True
-    return False
+    # Quote number- and date-looking strings so a stored string (e.g. version
+    # "0.1" or "2024-01-01") is not coerced to a number or date on parse.
+    return bool(_NUMBERISH.match(s) or _DATEISH.match(s))
+
+
+def _quote(s: str) -> str:
+    """Double-quoted YAML scalar: always a single line, every control escaped."""
+    out = []
+    for ch in s:
+        if ch in _SIMPLE_ESCAPES:
+            out.append(_SIMPLE_ESCAPES[ch])
+        elif _UNSAFE_CHARS.match(ch):
+            code = ord(ch)
+            out.append(f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
 
 
 def _emit_scalar(value: Any) -> str:
@@ -64,9 +83,7 @@ def _emit_scalar(value: Any) -> str:
     if isinstance(value, _dt.datetime):
         return value.isoformat()
     s = str(value)
-    if _needs_quoting(s):
-        return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    return s
+    return _quote(s) if _needs_quoting(s) else s
 
 
 def dump(data: Dict[str, Any]) -> str:
@@ -136,62 +153,199 @@ def split_frontmatter(text: str) -> Tuple[Optional[str], str]:
     return None, text
 
 
+class FrontmatterError(ValueError):
+    """Raised when a frontmatter block is not parseable YAML."""
+
+
+# --- fallback parser (used only when PyYAML is absent) ----------------------
+# Covers the YAML subset OKF bundles use: block mappings, block sequences
+# (including sequences of mappings like `sources`), flow `[...]`/`{...}`,
+# quoted scalars with escapes, comments, bools, null, ints and floats.
+
+_KEY_RE = _re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.\-]*)\s*:(?:\s+(.*))?$")
+_INT_RE = _re.compile(r"^[+-]?\d+$")
+_FLOAT_RE = _re.compile(r"^[+-]?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?$")
+_DQ_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "a": "\x07", "b": "\b",
+               "e": "\x1b", "f": "\f", "v": "\x0b", '"': '"', "\\": "\\", "/": "/", " ": " "}
+_HEX_WIDTH = {"x": 2, "u": 4, "U": 8}
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip(" "))
+
+
 def _fallback_parse(fm: str) -> Dict[str, Any]:
-    """Tiny YAML subset parser: `key: value`, block lists, `[a, b]` flow lists."""
+    lines = [l.rstrip() for l in fm.splitlines()
+             if l.strip() and not l.strip().startswith("#")]
+    result = _parse_block(lines)
+    return result if isinstance(result, dict) else {}
+
+
+def _parse_block(lines: List[str]) -> Any:
+    if not lines:
+        return ""
+    base = min(_indent(l) for l in lines)
+    lines = [l[base:] for l in lines]
+    return _parse_sequence(lines) if lines[0].startswith("-") else _parse_mapping(lines)
+
+
+def _children(lines: List[str], start: int, allow_dash: bool) -> Tuple[List[str], int]:
+    """Lines belonging to the entry before `start`: more-indented lines, or
+    (for a key with no inline value) a sequence written at the same indent."""
+    j = start
+    while j < len(lines) and (_indent(lines[j]) > 0
+                              or (allow_dash and lines[j].startswith("-"))):
+        j += 1
+    return lines[start:j], j
+
+
+def _parse_mapping(lines: List[str]) -> Dict[str, Any]:
     result: Dict[str, Any] = {}
-    lines = fm.splitlines()
     i = 0
     while i < len(lines):
-        raw = lines[i]
-        line = raw.rstrip()
-        if not line.strip() or line.strip().startswith("#"):
-            i += 1
-            continue
-        if ":" not in line:
-            i += 1
-            continue
-        key, _, rest = line.partition(":")
-        key = key.strip()
-        rest = rest.strip()
-        if rest == "":
-            # Possible block list on following indented `- item` lines.
-            items: List[Any] = []
-            j = i + 1
-            while j < len(lines) and lines[j].strip().startswith("- "):
-                items.append(_coerce(lines[j].strip()[2:].strip()))
-                j += 1
-            if items:
-                result[key] = items
-                i = j
-                continue
-            result[key] = ""
-            i += 1
-            continue
-        if rest.startswith("[") and rest.endswith("]"):
-            inner = rest[1:-1].strip()
-            result[key] = [_coerce(p.strip()) for p in inner.split(",") if p.strip()] if inner else []
-        else:
-            result[key] = _coerce(rest)
-        i += 1
+        m = _KEY_RE.match(lines[i])
+        rest = (m.group(2) or "") if m else ""
+        child, nxt = _children(lines, i + 1, allow_dash=bool(m) and not rest.strip())
+        if m:
+            result[m.group(1)] = _parse_inline(rest) if rest.strip() else _parse_block(child)
+        i = nxt
     return result
 
 
-def _coerce(token: str) -> Any:
-    if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'":
-        return token[1:-1]
-    low = token.lower()
-    if low in {"true", "false"}:
+def _parse_sequence(lines: List[str]) -> List[Any]:
+    items: List[Any] = []
+    i = 0
+    while i < len(lines):
+        head = lines[i][1:].lstrip()
+        column = len(lines[i]) - len(head)
+        child, nxt = _children(lines, i + 1, allow_dash=False)
+        items.append(_parse_item(head, child, column))
+        i = nxt
+    return items
+
+
+def _parse_item(head: str, child: List[str], column: int) -> Any:
+    if not head:
+        return _parse_block(child)
+    if head[0] not in "\"'[{" and _KEY_RE.match(head):
+        # A mapping item: its first key sits on the dash line.
+        return _parse_block([" " * column + head] + child)
+    return _parse_inline(head)
+
+
+def _strip_comment(s: str) -> str:
+    quote, i = None, 0
+    while i < len(s):
+        ch = s[i]
+        if quote:
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#" and (i == 0 or s[i - 1] in " \t"):
+            return s[:i]
+        i += 1
+    return s
+
+
+def _parse_inline(token: str) -> Any:
+    t = _strip_comment(token).strip()
+    if t == "":
+        return ""
+    if t[0] == '"':
+        return _unquote_double(t)
+    if t[0] == "'":
+        return t[1:-1 if len(t) > 1 and t.endswith("'") else len(t)].replace("''", "'")
+    if t[0] == "[" and t.endswith("]"):
+        return [_parse_inline(p) for p in _split_flow(t[1:-1])]
+    if t[0] == "{" and t.endswith("}"):
+        return _parse_flow_map(t[1:-1])
+    return _plain_scalar(t)
+
+
+def _unquote_double(t: str) -> str:
+    out, i = [], 1
+    while i < len(t) and t[i] != '"':
+        ch = t[i]
+        if ch == "\\" and i + 1 < len(t):
+            code = t[i + 1]
+            width = _HEX_WIDTH.get(code)
+            if width:
+                out.append(chr(int(t[i + 2:i + 2 + width], 16)))
+                i += 2 + width
+                continue
+            out.append(_DQ_ESCAPES.get(code, code))
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _split_flow(inner: str) -> List[str]:
+    """Split a flow collection's body on top-level commas (outside quotes)."""
+    parts, buf, depth, quote, i = [], [], 0, None, 0
+    while i < len(inner):
+        ch = inner[i]
+        buf.append(ch)
+        if quote:
+            if quote == '"' and ch == "\\" and i + 1 < len(inner):
+                buf.append(inner[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            buf.pop()
+            parts.append("".join(buf))
+            buf = []
+        i += 1
+    parts.append("".join(buf))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _parse_flow_map(inner: str) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for part in _split_flow(inner):
+        key, sep, val = part.partition(": ")
+        if not sep:
+            key, _, val = part.partition(":")
+        out[key.strip().strip("\"'")] = _parse_inline(val)
+    return out
+
+
+def _plain_scalar(t: str) -> Any:
+    low = t.lower()
+    if low in ("true", "false"):
         return low == "true"
-    if low in {"null", "~"}:
+    if low in ("null", "~"):
         return None
-    return token
+    if _INT_RE.match(t):
+        return int(t)
+    if _FLOAT_RE.match(t):
+        return float(t)
+    return t
 
 
 def parse(fm: Optional[str]) -> Dict[str, Any]:
-    """Parse a raw frontmatter string into a dict (best effort)."""
+    """Parse a raw frontmatter string into a dict (best effort).
+
+    Raises FrontmatterError when PyYAML reports the block is not valid YAML.
+    """
     if not fm or not fm.strip():
         return {}
     if _pyyaml is not None:
-        loaded = _pyyaml.safe_load(fm)
+        try:
+            loaded = _pyyaml.safe_load(fm)
+        except _pyyaml.YAMLError as exc:
+            raise FrontmatterError(f"invalid YAML frontmatter: {exc}") from exc
         return loaded if isinstance(loaded, dict) else {}
     return _fallback_parse(fm)
