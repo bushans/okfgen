@@ -18,7 +18,9 @@ class SourceError(Exception):
 _SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://")
 # `socrata:` also accepts a scheme-less `domain/id`, so `socrata:u:p@domain/id`
 # carries userinfo with no `://` in sight.
-_SCHEMELESS_PREFIX_RE = re.compile(r"^\s*(?:ckan|socrata):(?![A-Za-z][A-Za-z0-9+.\-]*://)")
+# Adapters match their prefixes case-insensitively, so this must too.
+_SCHEMELESS_PREFIX_RE = re.compile(r"^\s*(?:ckan|socrata):(?![A-Za-z][A-Za-z0-9+.\-]*://)",
+                                   re.IGNORECASE)
 
 
 def _userinfo_span(text: str) -> Optional[Tuple[int, int]]:
@@ -40,6 +42,8 @@ def _userinfo_span(text: str) -> Optional[Tuple[int, int]]:
     # ("user:pa/ss@host"). Count it as userinfo only when it reads as
     # user:secret (not host:port) and an "@" follows; otherwise an "@" in a
     # path (`https://unpkg.com/pkg@1.0`) is left alone.
+    if authority.startswith("["):  # IPv6 literal: its colons are not user:secret
+        return None
     user, sep, after = authority.partition(":")
     if sep and user and not after.isdigit() and "@" in rest[cut:]:
         return start, start + rest.rfind("@") + 1

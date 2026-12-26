@@ -35,6 +35,12 @@ from .sources import REGISTRY, SourceError
 SERVER_NAME = "okfgen"
 
 
+def _utf8_safe(text: str) -> str:
+    """MCP results travel as UTF-8 JSON; replace lone surrogates (unpaired
+    UTF-16 halves) that source text can carry into titles."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 # --- tool implementations (framework-agnostic) ------------------------------
 
 def generate_bundle(source: str, out_dir: Optional[str] = None,
@@ -67,7 +73,7 @@ def generate_bundle(source: str, out_dir: Optional[str] = None,
     for c in bundle.concepts[:100]:
         desc = f" — {c.description}" if c.description else ""
         lines.append(f"- [{c.type}] {c.title} ({c.path}){desc}")
-    return "\n".join(lines)
+    return _utf8_safe("\n".join(lines))
 
 
 def search_bundle(bundle_dir: str, query: str, limit: int = 10) -> str:
@@ -84,14 +90,14 @@ def search_bundle(bundle_dir: str, query: str, limit: int = 10) -> str:
         out.append(f"{h.score:.1f}  [{h.concept.type}] {h.concept.title} ({h.concept.path})")
         if h.snippet:
             out.append(f"     {h.snippet}")
-    return "\n".join(out)
+    return _utf8_safe("\n".join(out))
 
 
 def ask_bundle(bundle_dir: str, question: str, top_k: int = 3) -> str:
     """Answer a question over a bundle via retrieval + link-following, with citations."""
     from .agent import ask
     try:
-        return ask(bundle_dir, question, top_k=top_k).render()
+        return _utf8_safe(ask(bundle_dir, question, top_k=top_k).render())
     except FileNotFoundError as exc:
         return f"error: {exc}"
 
@@ -138,7 +144,7 @@ def make_skill(source: str, out_dir: Optional[str] = None,
         return f"error: {exc} Pass overwrite=true to replace it."
     except (FileNotFoundError, ValueError, SourceError) as exc:
         return f"error: {exc}"
-    return (f"Wrote skill '{result.name}' to {result.out_dir} "
+    return _utf8_safe(f"Wrote skill '{result.name}' to {result.out_dir} "
             f"({result.concept_count} concept(s) as reference).\n"
             f"description: {result.description}")
 

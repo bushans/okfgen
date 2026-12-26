@@ -415,3 +415,41 @@ def test_lone_surrogates_do_not_crash_the_pipeline(tmp_path):
     assert main(["enrich", str(out)]) == 0
     assert main(["visualize", str(out)]) == 0
     assert main(["skill", str(out), "-o", str(tmp_path / "sk")]) == 0
+
+
+# --- confirmation review: odd input forms, IPv6, MCP output encoding ---------
+
+def test_detect_failure_does_not_echo_credentials():
+    from okfgen.detect import build_source
+    with pytest.raises(SourceError) as err:
+        build_source(f"HTTPS://u:{TOKEN}@host/x")  # uppercase scheme: no adapter matches
+    assert TOKEN not in str(err.value)
+
+
+def test_prefixes_are_case_insensitive_for_credentials():
+    from okfgen.sources.base import has_credentials
+    assert has_credentials(f"SOCRATA:u:{TOKEN}@host/abcd-1234")
+    assert has_credentials(f"Ckan:u:{TOKEN}@host/dataset/x")
+    src = type("S", (SocrataSource,), {"_get": _no_network})(f"SOCRATA:u:{TOKEN}@host/abcd-1234")
+    with pytest.raises(SourceError) as err:
+        src.build()
+    assert TOKEN not in str(err.value)
+
+
+@pytest.mark.parametrize("url", ["https://[::1]/pkg@1.0", "https://[2001:db8::1]/a?e=x@y"])
+def test_ipv6_urls_with_at_sign_in_path_are_untouched(url):
+    assert git_mod.redact_url(url) == url
+
+
+def test_ipv6_userinfo_is_still_redacted():
+    assert git_mod.redact_url(f"https://u:{TOKEN}@[::1]/x") == "https://[::1]/x"
+
+
+def test_mcp_results_are_always_utf8_encodable(tmp_path):
+    schema = tmp_path / "s.json"
+    schema.write_text('{"project":"p","title":"T \\ud800","datasets":[{"id":"s \\ud800",'
+                      '"tables":[{"name":"t","columns":[{"name":"id","type":"STRING"}]}]}]}',
+                      encoding="utf-8")
+    for result in (generate_bundle(f"schema:{schema}", out_dir=str(tmp_path / "b")),
+                   make_skill(f"schema:{schema}", out_dir=str(tmp_path / "sk"))):
+        result.encode("utf-8")  # must not raise
