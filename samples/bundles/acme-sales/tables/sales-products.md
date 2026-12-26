@@ -7,7 +7,7 @@ tags:
   - table
   - sales
 generated:
-  by: okfgen/0.1.3
+  by: okfgen/0.1.4
   at: "2026-07-01T00:00:00+00:00"
 ---
 

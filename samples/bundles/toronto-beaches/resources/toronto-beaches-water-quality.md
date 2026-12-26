@@ -10,10 +10,10 @@ tags:
 sources:
   - resource: "https://ckan0.cf.opendata.inter.prod-toronto.ca/datastore/dump/8102bd4c-83cd-4354-9788-eecc0c7a09b4"
     title: toronto-beaches-water-quality
-    last_modified: "2026-09-24T21:07:41.327144Z"
+    last_modified: "2026-10-29T14:38:05.795791Z"
 generated:
-  by: okfgen/0.1.3
-  at: "2026-10-07T03:34:13+00:00"
+  by: okfgen/0.1.4
+  at: "2026-12-26T03:59:55+00:00"
 format: GeoJSON
 ---
 
