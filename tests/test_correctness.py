@@ -236,3 +236,24 @@ def test_multiline_descriptions_no_longer_break_schema_tables(tmp_path):
     table = next(c for c in SchemaSource(f"schema:{schema}").build().concepts
                  if c.path.startswith("tables/"))
     assert "| `id` | STRING |  | line one line \\| two |" in table.body
+
+
+def test_sql_parser_is_quote_aware_and_keeps_following_tables(tmp_path):
+    sql = (
+        "CREATE TABLE a (\n  x VARCHAR(10) DEFAULT '--',\n  y TEXT DEFAULT 'it\\'s, fine',\n"
+        '  "driver\'s name" TEXT,\n  `index` INT,\n  index2 INT,\n  KEY idx_x (x)\n)\nGO\n'
+        "CREATE TABLE b (z INT);\n"
+    )
+    data = SchemaSource("x.sql")._parse_sql(sql, "db")
+    tables = {t["name"]: [c["name"] for c in t["columns"]] for d in data["datasets"] for t in d["tables"]}
+    assert tables == {"a": ["x", "y", "driver's name", "index", "index2"], "b": ["z"]}
+
+
+def test_sql_unquoted_index_column_is_kept():
+    data = SchemaSource("x.sql")._parse_sql("CREATE TABLE t (index INT, INDEX ix (index));", "db")
+    assert [c["name"] for c in data["datasets"][0]["tables"][0]["columns"]] == ["index"]
+
+
+def test_socrata_dataset_option_may_be_a_full_url():
+    src = _Soc("socrata:data.x.gov", options={"dataset": "https://data.x.gov/d/abcd-1234"})
+    assert src._parse_input() == ("data.x.gov", "abcd-1234")

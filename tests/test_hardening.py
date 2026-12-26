@@ -519,3 +519,35 @@ def test_failed_skill_run_does_not_block_retry(tmp_path):
     schema = tmp_path / "s.json"
     schema.write_text(SCHEMA, encoding="utf-8")
     assert build_skill(f"schema:{schema}", str(out)).concept_count >= 1
+
+
+# --- re-review: log leak, public query params, prefixed `@` paths -------------
+
+def test_crawl_log_and_errors_mask_query_tokens():
+    class _W(WebDocsSource):
+        def _fetch(self, url):
+            return "<title>D</title>", url
+    bundle = _W("https://d.org/docs?token=SECRET123").build()
+    assert all("SECRET123" not in e.text for e in bundle.log_entries)
+
+    class _Empty(WebDocsSource):
+        def _fetch(self, url):
+            return None
+    with pytest.raises(SourceError) as err:
+        _Empty("https://d.org/docs?token=SECRET123").build()
+    assert "SECRET123" not in str(err.value)
+
+
+@pytest.mark.parametrize("url", ["https://d.org/x?key=installation", "https://d.org/x?auth=oauth",
+                                 "https://d.org/x?sig=v2&page=1"])
+def test_ambiguous_params_with_ordinary_values_are_kept(url):
+    assert redact_url(url) == url
+
+
+def test_ambiguous_params_with_secret_looking_values_are_masked():
+    assert redact_url("https://d.org/x?key=AIzaSyA1b2C3d4E5f6G7h8") == "https://d.org/x?key=***"
+
+
+@pytest.mark.parametrize("raw", ["schema:data@v2.sql", "bq:proj@x", "firebase:app@prod"])
+def test_known_prefixes_are_not_mistaken_for_credentials(raw):
+    assert not has_credentials(raw) and redact_url(raw) == raw

@@ -169,17 +169,16 @@ class SchemaSource(Source):
 
     def _parse_sql(self, sql: str, default_ds: str) -> Dict:
         """Parse `CREATE TABLE name (col type, ...) [table options];` statements."""
-        sql = _SQL_COMMENT_RE.sub(" ", sql)
+        sql = _strip_sql_comments(sql)
         datasets: Dict[str, Dict] = {}
         pos = 0
         while True:
             m = _CREATE_TABLE_RE.search(sql, pos)
             if not m:
                 break
-            body, end = _paren_body(sql, m.end() - 1)
-            # Skip table options (`ENGINE=InnoDB ...`) up to the statement's ";".
-            semi = sql.find(";", end)
-            pos = len(sql) if semi == -1 else semi + 1
+            body, pos = _paren_body(sql, m.end() - 1)
+            # Continue right after the body: table options (`ENGINE=...`), `;`
+            # or a `GO` batch separator are simply skipped by the next search.
             ds_id, tbl = _table_name(m.group(1), default_ds)
             columns = [c for c in map(_column, self._split_columns(body)) if c]
             ds = datasets.setdefault(ds_id, {"id": ds_id, "tables": []})
@@ -190,29 +189,39 @@ class SchemaSource(Source):
                 "datasets": list(datasets.values())}
 
     def _split_columns(self, body: str) -> List[str]:
-        """Split a column list on commas that are not inside parentheses."""
-        out, depth, cur = [], 0, []
-        for ch in body:
+        """Split a column list on top-level commas (outside quotes and parens)."""
+        out, depth, start, i = [], 0, 0, 0
+        while i < len(body):
+            ch = body[i]
+            if ch in _QUOTES:
+                i = _scan_quoted(body, i)
+                continue
             if ch == "(":
                 depth += 1
             elif ch == ")":
                 depth -= 1
-            if ch == "," and depth == 0:
-                out.append("".join(cur)); cur = []
-            else:
-                cur.append(ch)
-        if cur:
-            out.append("".join(cur))
+            elif ch == "," and depth == 0:
+                out.append(body[start:i])
+                start = i + 1
+            i += 1
+        out.append(body[start:])
         return out
 
 
 # --- SQL DDL helpers ---------------------------------------------------------
 
-_SQL_COMMENT_RE = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
+_QUOTES = "'\"`"
 _CREATE_TABLE_RE = re.compile(
     r"create\s+table\s+(?:if\s+not\s+exists\s+)?([^\s(]+(?:\s*\.\s*[^\s(]+)*)\s*\(",
     re.IGNORECASE)
-_CONSTRAINT_RE = re.compile(r"(?i)(primary|foreign|constraint|unique|key|check|index)\b")
+_CONSTRAINT_RE = re.compile(r"(?i)^(primary\s+key|foreign\s+key|constraint|unique|check"
+                            r"|fulltext|spatial)\b")
+# `KEY idx (a)` / `INDEX (a)` define indexes; `key VARCHAR(255)` is a column.
+_INDEX_DEF_RE = re.compile(r"(?i)^(key|index)\b\s*(\w*)\s*\(")
+_SQL_TYPES = {"char", "varchar", "text", "int", "integer", "bigint", "smallint", "tinyint",
+              "mediumint", "decimal", "numeric", "float", "double", "real", "date",
+              "datetime", "timestamp", "time", "bool", "boolean", "blob", "json", "uuid",
+              "binary", "varbinary", "bit", "enum", "set"}
 _COLUMN_RE = re.compile(r'^(`[^`]+`|"[^"]+"|\[[^\]]+\]|\S+)\s*(.*)$', re.DOTALL)
 _TYPE_RE = re.compile(r"([A-Za-z_]\w*)\s*(\([^)]*\))?")
 
@@ -221,22 +230,62 @@ def _unquote_ident(name: str) -> str:
     return name.strip().strip('`"[]')
 
 
+def _scan_quoted(text: str, i: int) -> int:
+    """Index just past the quoted string or identifier that starts at text[i];
+    handles backslash escapes and doubled quotes (`'it''s'`)."""
+    quote, j = text[i], i + 1
+    while j < len(text):
+        ch = text[j]
+        if ch == "\\" and quote != "`":
+            j += 2
+            continue
+        if ch == quote:
+            if j + 1 < len(text) and text[j + 1] == quote:
+                j += 2
+                continue
+            return j + 1
+        j += 1
+    return len(text)
+
+
+def _strip_sql_comments(sql: str) -> str:
+    """Remove `-- ...` and `/* ... */` comments, leaving quoted text intact
+    (so `DEFAULT '--'` is a value, not a comment)."""
+    out, i = [], 0
+    while i < len(sql):
+        if sql[i] in _QUOTES:
+            j = _scan_quoted(sql, i)
+            out.append(sql[i:j])
+            i = j
+        elif sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = len(sql) if j == -1 else j
+        elif sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            i = len(sql) if j == -1 else j + 2
+            out.append(" ")
+        else:
+            out.append(sql[i])
+            i += 1
+    return "".join(out)
+
+
 def _paren_body(text: str, open_idx: int):
-    """(inner text, index after the matching ")") for the "(" at open_idx."""
-    depth, quote = 0, None
-    for i in range(open_idx, len(text)):
+    """(inner text, index after the matching ")") for the "(" at open_idx,
+    ignoring parentheses inside quotes."""
+    depth, i = 0, open_idx
+    while i < len(text):
         ch = text[i]
-        if quote:
-            if ch == quote:
-                quote = None
-        elif ch == "'":
-            quote = ch
-        elif ch == "(":
+        if ch in _QUOTES:
+            i = _scan_quoted(text, i)
+            continue
+        if ch == "(":
             depth += 1
         elif ch == ")":
             depth -= 1
             if depth == 0:
                 return text[open_idx + 1:i], i + 1
+        i += 1
     return text[open_idx + 1:], len(text)
 
 
@@ -248,6 +297,9 @@ def _table_name(raw: str, default_ds: str):
 def _column(line: str):
     line = line.strip()
     if not line or _CONSTRAINT_RE.match(line):
+        return None
+    index_def = _INDEX_DEF_RE.match(line)
+    if index_def and index_def.group(2).lower() not in _SQL_TYPES:
         return None
     m = _COLUMN_RE.match(line)
     if not m:

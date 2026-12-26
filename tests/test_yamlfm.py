@@ -196,3 +196,9 @@ def test_fallback_apostrophes_inside_plain_values(monkeypatch):
 def test_fallback_sequence_item_with_quoted_key(monkeypatch):
     monkeypatch.setattr(yamlfm, "_pyyaml", None)
     assert yamlfm.parse('s:\n  - "a": 1\n    b: 2\n') == {"s": [{"a": 1, "b": 2}]}
+
+
+def test_fallback_flow_values_may_be_quoted_after_a_colon(monkeypatch):
+    monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    fm = yamlfm.parse('g: {by: "a, b", at: x}\nh: {"k": "x, y"}\n')
+    assert fm == {"g": {"by": "a, b", "at": "x"}, "h": {"k": "x, y"}}

@@ -49,10 +49,14 @@ def _complete(system: str, user: str, max_tokens: int = 1024) -> Optional[str]:
             system=system,
             messages=[{"role": "user", "content": user}],
         )
-        return "".join(getattr(b, "text", "") for b in msg.content).strip()
+        text = "".join(getattr(b, "text", "") for b in msg.content).strip()
     except Exception as exc:  # network, auth, rate-limit, bad model, ...
         _warn(f"LLM request failed ({type(exc).__name__}: {exc})")
         return None
+    if not text:
+        _warn(f"the model returned an empty reply (stop_reason={getattr(msg, 'stop_reason', '?')})")
+        return None
+    return text
 
 
 def available() -> bool:
@@ -67,7 +71,7 @@ def synthesize_answer(question: str, context: str) -> Optional[str]:
         "insufficient, say so. Be concise."
     )
     user = f"Question: {question}\n\nContext:\n{context}"
-    return _complete(system, user, max_tokens=700)
+    return _complete(system, user, max_tokens=2000)
 
 
 def write_skill_description(title: str, summary: str, keywords: List[str]) -> Optional[str]:
@@ -79,7 +83,7 @@ def write_skill_description(title: str, summary: str, keywords: List[str]) -> Op
     )
     user = (f"Skill subject: {title}\nSummary: {summary}\n"
             f"Key terms: {', '.join(keywords)}")
-    result = _complete(system, user, max_tokens=180)
+    result = _complete(system, user, max_tokens=1000)
     return result[:900] if result else None
 
 
@@ -92,4 +96,4 @@ def enrich_description(title: str, ctype: str, body: str, doc_context: str = "")
     user = f"Concept type: {ctype}\nTitle: {title}\nBody:\n{body[:2000]}"
     if doc_context:
         user += f"\n\nAuthoritative documentation:\n{doc_context[:2000]}"
-    return _complete(system, user, max_tokens=120)
+    return _complete(system, user, max_tokens=1000)

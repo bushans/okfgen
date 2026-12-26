@@ -159,12 +159,12 @@ class WebDocsSource(Source):
                         queue.append((link, depth + 1))
 
         if pages == 0:
-            raise SourceError(f"No HTML pages could be extracted from {seed}")
+            raise SourceError(f"No HTML pages could be extracted from {redact_url(seed)}")
 
         bundle.log_entries.append(LogEntry(
             date=utcnow_iso()[:10],
             action="Crawled",
-            text=f"Crawled {pages} page(s) from {seed} by okfgen.",
+            text=f"Crawled {pages} page(s) from {redact_url(seed)} by okfgen.",
         ))
         return bundle
 

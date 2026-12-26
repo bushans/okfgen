@@ -249,22 +249,72 @@ def _generated_by_okfgen(path: Path) -> bool:
     return isinstance(generated, dict) and str(generated.get("by", "")).startswith("okfgen/")
 
 
+_INDEX_LINK_RE = re.compile(r"\]\(/([^)\s]+\.md)\)")
+
+
+def _inside(path: Path, root: Path) -> bool:
+    """True if `path` really lives under `root`. Resolving first means a
+    symlink or Windows junction pointing elsewhere is never followed."""
+    try:
+        path.resolve().relative_to(root)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _previous_concepts(out_dir: Path) -> Optional[Set[str]]:
+    """Concept paths the previous okfgen run listed in its root index.md, or
+    None when there is no such index (then nothing is deleted)."""
+    index = out_dir / "index.md"
+    if not index.is_file() or index.is_symlink():
+        return None
+    try:
+        text = index.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return {rel for rel in _INDEX_LINK_RE.findall(text)
+            if not any(part.startswith(".") for part in Path(rel).parts)}
+
+
 def _remove_stale_output(out_dir: Path, keep: Set[str]) -> None:
-    """Before an --overwrite, delete what an earlier okfgen run generated that
+    """Before an --overwrite, delete concepts the previous run generated that
     this bundle won't rewrite, so consumers don't serve removed concepts.
-    Anything okfgen didn't create (no `generated.by: okfgen/...`) is kept."""
-    from .visualize import VIEWER_MARKER  # lazy: visualize imports this module
-    for path in sorted(out_dir.rglob("*.md")):
-        rel = path.relative_to(out_dir).as_posix()
-        if rel not in keep and path.name not in RESERVED_FILENAMES and _generated_by_okfgen(path):
+
+    Deliberately narrow: only files listed in the previous root index.md,
+    stamped `generated.by: okfgen/...`, and really inside out_dir; then only
+    the folders this cleanup emptied. Hidden folders (e.g. `.git`), other
+    bundles' files, user folders and anything behind a link are never touched.
+    """
+    previous = _previous_concepts(out_dir)
+    if previous is None:
+        return
+    root = out_dir.resolve()
+    emptied: Set[Path] = set()
+    for rel in sorted(previous - keep):
+        path = out_dir / rel
+        if (path.is_file() and not path.is_symlink() and _inside(path, root)
+                and _generated_by_okfgen(path)):
             path.unlink()
+            emptied.add(path.parent)
+    from .visualize import VIEWER_MARKER  # lazy: visualize imports this module
     viewer = out_dir / "graph.html"
-    if viewer.is_file() and VIEWER_MARKER in viewer.read_text(encoding="utf-8", errors="replace"):
+    if (viewer.is_file() and not viewer.is_symlink()
+            and VIEWER_MARKER in viewer.read_text(encoding="utf-8", errors="replace")):
         viewer.unlink()
-    for folder in sorted((p for p in out_dir.rglob("*") if p.is_dir()),
-                         key=lambda p: len(p.parts), reverse=True):
-        if not any(folder.iterdir()):
+    for folder in sorted(emptied, key=lambda p: len(p.parts), reverse=True):
+        _prune_empty_parents(folder, out_dir, root)
+
+
+def _prune_empty_parents(folder: Path, stop: Path, root: Path) -> None:
+    """Remove `folder` and then its parents while empty, stopping at `stop`."""
+    while folder != stop and _inside(folder, root) and not folder.is_symlink():
+        try:
+            if any(folder.iterdir()):
+                return
             folder.rmdir()
+        except OSError:
+            return
+        folder = folder.parent
 
 
 def write_bundle(bundle: Bundle, out_dir: Path, overwrite: bool = False) -> Dict[str, int]:

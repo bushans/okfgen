@@ -338,8 +338,9 @@ def _split_flow(inner: str) -> List[str]:
                 i += 1
             elif ch == quote:
                 quote = None
-        elif ch in "\"'" and not "".join(buf[:-1]).strip():
-            quote = ch  # only a quote that starts the item opens a string
+        elif ch in "\"'" and (not "".join(buf[:-1]).strip()
+                               or "".join(buf[:-1]).rstrip()[-1] in ":[{"):
+            quote = ch  # a quote opens a string at an item/value start, not mid-word
         elif ch in "[{":
             depth += 1
         elif ch in "]}":

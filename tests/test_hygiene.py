@@ -140,3 +140,62 @@ def test_default_llm_model_is_current(monkeypatch):
     assert importlib.reload(llm)._DEFAULT_MODEL == "claude-sonnet-5-5"
     monkeypatch.delenv("OKFGEN_LLM_MODEL")
     importlib.reload(llm)
+
+
+# --- re-review: overwrite cleanup is index-scoped and link-safe ---------------
+
+def _two_runs(out, first_paths, second_paths):
+    first = Bundle(title="t")
+    for p in first_paths:
+        first.add(Concept(path=p, type="T"))
+    write_bundle(first, out)
+    second = Bundle(title="t")
+    for p in second_paths:
+        second.add(Concept(path=p, type="T"))
+    return second
+
+
+def test_overwrite_never_touches_git_or_unlisted_folders(tmp_path):
+    out = tmp_path / "b"
+    second = _two_runs(out, ["a.md", "old/b.md"], ["a.md"])
+    (out / ".git" / "refs" / "heads").mkdir(parents=True)  # empty, as after `git gc`
+    (out / ".git" / "refs" / "tags").mkdir()
+    (out / "my-empty-folder").mkdir()
+    _write(out / "nested" / "x.md", "---\ntype: T\ngenerated:\n  by: okfgen/0.1.0\n---\nx\n")
+    write_bundle(second, out, overwrite=True)
+    assert (out / ".git" / "refs" / "heads").is_dir() and (out / ".git" / "refs" / "tags").is_dir()
+    assert (out / "my-empty-folder").is_dir()
+    assert (out / "nested" / "x.md").exists()  # another bundle's file, not in our index
+    assert not (out / "old").exists()  # ours, listed in the previous index
+
+
+def test_overwrite_without_previous_index_deletes_nothing(tmp_path):
+    out = tmp_path / "b"
+    _write(out / "stale.md", "---\ntype: T\ngenerated:\n  by: okfgen/0.1.0\n---\nx\n")
+    write_bundle(Bundle(title="t"), out, overwrite=True)
+    assert (out / "stale.md").exists()
+
+
+def test_overwrite_does_not_delete_through_links(tmp_path):
+    outside = tmp_path / "outside"
+    _write(outside / "keep.md", "---\ntype: T\ngenerated:\n  by: okfgen/0.1.0\n---\nmine\n")
+    out = tmp_path / "b"
+    second = _two_runs(out, ["a.md"], ["a.md"])
+    try:
+        import os
+        os.symlink(outside, out / "ext", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory links not supported here")
+    index = out / "index.md"
+    index.write_text(index.read_text(encoding="utf-8") + "\n- [k](/ext/keep.md)\n", encoding="utf-8")
+    write_bundle(second, out, overwrite=True)
+    assert (outside / "keep.md").exists()
+
+
+def test_llm_empty_reply_warns(monkeypatch):
+    def create(**kwargs):
+        return types.SimpleNamespace(content=[])
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setitem(sys.modules, "anthropic", _fake_anthropic(create))
+    with pytest.warns(UserWarning, match="empty"):
+        assert llm.enrich_description("t", "Table", "body") is None

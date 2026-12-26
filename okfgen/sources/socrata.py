@@ -88,7 +88,7 @@ class SocrataSource(Source):
         option = (self.options.get("dataset") or "").strip()
         if _ID_ONLY_RE.match(option):
             return domain, option
-        ids = _ID_RE.findall(tail)
+        ids = _ID_RE.findall(option) or _ID_RE.findall(tail)
         if not ids:
             raise SourceError(
                 "No Socrata dataset id (4x4, e.g. erm2-nwe9) found. Pass one in the "

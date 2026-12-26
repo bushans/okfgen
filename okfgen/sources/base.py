@@ -24,13 +24,19 @@ _SCHEMELESS_PREFIX_RE = re.compile(r"^\s*(?:ckan|socrata):(?![A-Za-z][A-Za-z0-9+
 # A bare `user:secret@host...` with no scheme (e.g. passed with a forced
 # --type). Excludes `C:\\path` (backslash), `git@host:o/r` (no colon before
 # "@") and `schema:./x@y.json` ("/" before "@").
-_BARE_USERINFO_RE = re.compile(r"^\s*[^\s/@:\\]+:[^\s/@\\]+@(?=[^\s/@])")
+_BARE_USERINFO_RE = re.compile(
+    r"^\s*(?!(?:schema|bq|bigquery|firebase|fb|firestore|ckan|socrata):)"  # okfgen prefixes
+    r"[^\s/@:\\]+:[^\s/@\\]+@(?=[^\s/@])", re.IGNORECASE)
 # Query parameters whose values are credentials; masked wherever shown/stored.
-_SECRET_PARAMS = ("token", "access_token", "refresh_token", "id_token", "auth", "key",
-                  "api_key", "apikey", "password", "passwd", "pwd", "secret",
-                  "client_secret", "private_token", "sig", "signature")
-_SECRET_QUERY_RE = re.compile(r"([?&](?:" + "|".join(_SECRET_PARAMS) + r")=)([^&#\s]*)",
-                              re.IGNORECASE)
+_SECRET_PARAMS = ("token", "access_token", "refresh_token", "id_token", "api_key", "apikey",
+                  "password", "passwd", "pwd", "secret", "client_secret", "private_token",
+                  "signature")
+# Common in public URLs too (`?key=installation`), so only masked when the value
+# looks like a credential: long and mixing letters and digits.
+_AMBIGUOUS_PARAMS = ("key", "auth", "sig")
+_SECRET_QUERY_RE = re.compile(
+    r"([?&](" + "|".join(_SECRET_PARAMS + _AMBIGUOUS_PARAMS) + r")=)([^&#\s]*)", re.IGNORECASE)
+_SECRET_LOOKING_LEN = 16
 _MIN_SECRET_LEN = 4  # don't scrub trivial values like a "git" user from output
 
 
@@ -80,7 +86,16 @@ def redact_url(text: str) -> str:
     span = _userinfo_span(text)
     if span:
         text = text[:span[0]] + text[span[1]:]
-    return _SECRET_QUERY_RE.sub(r"\1***", text)
+    return _SECRET_QUERY_RE.sub(lambda m: m.group(1) + "***" if _is_secret_param(m) else m.group(0),
+                                text)
+
+
+def _is_secret_param(m: "re.Match") -> bool:
+    name, value = m.group(2).lower(), m.group(3)
+    if name not in _AMBIGUOUS_PARAMS:
+        return True
+    return (len(value) >= _SECRET_LOOKING_LEN and any(c.isdigit() for c in value)
+            and any(c.isalpha() for c in value))
 
 
 def scrub_secrets(text: str, source: str) -> str:
@@ -93,7 +108,7 @@ def scrub_secrets(text: str, source: str) -> str:
     if info:
         text = text.replace(info + "@", "")
     secrets = ([info.split(":", 1)[-1]] if info else [])
-    secrets += [m.group(2) for m in _SECRET_QUERY_RE.finditer(source)]
+    secrets += [m.group(3) for m in _SECRET_QUERY_RE.finditer(source) if _is_secret_param(m)]
     for secret in secrets:
         if len(secret) >= _MIN_SECRET_LEN:
             text = text.replace(secret, "***")
