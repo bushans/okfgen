@@ -253,13 +253,14 @@ _INDEX_LINK_RE = re.compile(r"\]\(/([^)\s]+\.md)\)")
 
 
 def _inside(path: Path, root: Path) -> bool:
-    """True if `path` really lives under `root`. Resolving first means a
-    symlink or Windows junction pointing elsewhere is never followed."""
+    """True if `path` really lives under `root` and not in a hidden folder
+    such as `.git`. Resolving first means symlinks, Windows junctions and
+    8.3 short names (`GIT~1`) are judged by where they actually point."""
     try:
-        path.resolve().relative_to(root)
-        return True
+        rel = path.resolve().relative_to(root)
     except (OSError, ValueError):
         return False
+    return not any(part.startswith(".") for part in rel.parts)
 
 
 def _previous_concepts(out_dir: Path) -> Optional[Set[str]]:

@@ -199,3 +199,15 @@ def test_llm_empty_reply_warns(monkeypatch):
     monkeypatch.setitem(sys.modules, "anthropic", _fake_anthropic(create))
     with pytest.warns(UserWarning, match="empty"):
         assert llm.enrich_description("t", "Table", "body") is None
+
+
+def test_overwrite_ignores_short_name_aliases_of_hidden_folders(tmp_path):
+    out = tmp_path / "b"
+    second = _two_runs(out, ["a.md"], ["a.md"])
+    _write(out / ".git" / "x.md", "---\ntype: T\ngenerated:\n  by: okfgen/0.1.0\n---\nx\n")
+    if not (out / "GIT~1" / "x.md").exists():
+        pytest.skip("no 8.3 short names on this filesystem")
+    index = out / "index.md"
+    index.write_text(index.read_text(encoding="utf-8") + "\n- [x](/GIT~1/x.md)\n", encoding="utf-8")
+    write_bundle(second, out, overwrite=True)
+    assert (out / ".git" / "x.md").exists()

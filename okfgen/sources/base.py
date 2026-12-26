@@ -30,12 +30,14 @@ _BARE_USERINFO_RE = re.compile(
 # Query parameters whose values are credentials; masked wherever shown/stored.
 _SECRET_PARAMS = ("token", "access_token", "refresh_token", "id_token", "api_key", "apikey",
                   "password", "passwd", "pwd", "secret", "client_secret", "private_token",
-                  "signature")
+                  "signature", "app_token", "$$app_token", "x-amz-signature",
+                  "x-amz-security-token", "x-goog-signature")
 # Common in public URLs too (`?key=installation`), so only masked when the value
 # looks like a credential: long and mixing letters and digits.
 _AMBIGUOUS_PARAMS = ("key", "auth", "sig")
 _SECRET_QUERY_RE = re.compile(
-    r"([?&](" + "|".join(_SECRET_PARAMS + _AMBIGUOUS_PARAMS) + r")=)([^&#\s]*)", re.IGNORECASE)
+    r"([?&](" + "|".join(map(re.escape, _SECRET_PARAMS + _AMBIGUOUS_PARAMS)) + r")=)([^&#\s]*)",
+    re.IGNORECASE)
 _SECRET_LOOKING_LEN = 16
 _MIN_SECRET_LEN = 4  # don't scrub trivial values like a "git" user from output
 

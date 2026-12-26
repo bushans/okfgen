@@ -257,3 +257,26 @@ def test_sql_unquoted_index_column_is_kept():
 def test_socrata_dataset_option_may_be_a_full_url():
     src = _Soc("socrata:data.x.gov", options={"dataset": "https://data.x.gov/d/abcd-1234"})
     assert src._parse_input() == ("data.x.gov", "abcd-1234")
+
+
+def _sql_columns(sql):
+    data = SchemaSource("x.sql")._parse_sql(sql, "db")
+    return {t["name"]: [c["name"] for c in t["columns"]] for d in data["datasets"] for t in d["tables"]}
+
+
+def test_sql_mysqldump_index_definitions_are_not_columns():
+    sql = ("CREATE TABLE `u` (\n  `id` int NOT NULL,\n  `d` date,\n  PRIMARY KEY (`id`),\n"
+           "  KEY `idx` (`id`),\n  INDEX `i2` (`d`),\n  KEY date (`d`),\n"
+           "  KEY k USING BTREE (`id`),\n  INDEX ix NONCLUSTERED (`d`)\n) ENGINE=InnoDB;")
+    assert _sql_columns(sql) == {"u": ["id", "d"]}
+
+
+def test_sql_columns_named_key_or_index_with_any_type_are_kept():
+    sql = ("CREATE TABLE t (key nvarchar(50), index NUMBER(10), key2 int, "
+           "`key` enum('a','b'));")
+    assert _sql_columns(sql) == {"t": ["key", "index", "key2", "key"]}
+
+
+def test_sql_literal_backslash_before_closing_quote():
+    sql = "CREATE TABLE a (p varchar(5) DEFAULT '\\', q int); CREATE TABLE b (z int);"
+    assert _sql_columns(sql) == {"a": ["p", "q"], "b": ["z"]}

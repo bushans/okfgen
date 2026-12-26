@@ -551,3 +551,9 @@ def test_ambiguous_params_with_secret_looking_values_are_masked():
 @pytest.mark.parametrize("raw", ["schema:data@v2.sql", "bq:proj@x", "firebase:app@prod"])
 def test_known_prefixes_are_not_mistaken_for_credentials(raw):
     assert not has_credentials(raw) and redact_url(raw) == raw
+
+
+@pytest.mark.parametrize("param", ["$$app_token", "app_token", "X-Amz-Signature",
+                                   "X-Amz-Security-Token"])
+def test_service_specific_secret_params_are_masked(param):
+    assert redact_url(f"https://d.org/x?{param}=abc&page=2") == f"https://d.org/x?{param}=***&page=2"

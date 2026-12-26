@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from ..model import (Bundle, Concept, LogEntry, make_source, md_table, slugify, unique_paths,
                      utcnow_iso)
@@ -216,12 +216,13 @@ _CREATE_TABLE_RE = re.compile(
     re.IGNORECASE)
 _CONSTRAINT_RE = re.compile(r"(?i)^(primary\s+key|foreign\s+key|constraint|unique|check"
                             r"|fulltext|spatial)\b")
-# `KEY idx (a)` / `INDEX (a)` define indexes; `key VARCHAR(255)` is a column.
-_INDEX_DEF_RE = re.compile(r"(?i)^(key|index)\b\s*(\w*)\s*\(")
-_SQL_TYPES = {"char", "varchar", "text", "int", "integer", "bigint", "smallint", "tinyint",
-              "mediumint", "decimal", "numeric", "float", "double", "real", "date",
-              "datetime", "timestamp", "time", "bool", "boolean", "blob", "json", "uuid",
-              "binary", "varbinary", "bit", "enum", "set"}
+# `KEY [name] [USING x | CLUSTERED] (cols)` defines an index. A column named
+# key/index looks the same up to the "(", but then holds a size (`(255)`,
+# `(max)`) or enum values (`('a','b')`) rather than column names.
+_INDEX_DEF_RE = re.compile(
+    r"(?i)^(?:key|index)\b\s*(?:`[^`]*`|\"[^\"]*\"|\[[^\]]*\]|\w+)?\s*"
+    r"(?:using\s+\w+\s*|(?:non)?clustered\s*)?\(\s*(?P<args>.*)", re.DOTALL)
+_SIZE_ARGS_RE = re.compile(r"(?i)^(?:\d|'|max\s*\))")
 _COLUMN_RE = re.compile(r'^(`[^`]+`|"[^"]+"|\[[^\]]+\]|\S+)\s*(.*)$', re.DOTALL)
 _TYPE_RE = re.compile(r"([A-Za-z_]\w*)\s*(\([^)]*\))?")
 
@@ -232,11 +233,20 @@ def _unquote_ident(name: str) -> str:
 
 def _scan_quoted(text: str, i: int) -> int:
     """Index just past the quoted string or identifier that starts at text[i];
-    handles backslash escapes and doubled quotes (`'it''s'`)."""
+    handles doubled quotes (`'it''s'`) and MySQL backslash escapes. If treating
+    backslashes as escapes never closes the string, the dialect uses literal
+    backslashes (`DEFAULT '\\'`), so scan again without escapes."""
+    end = _scan_quoted_once(text, i, backslash_escapes=text[i] != "`")
+    if end is None and text[i] != "`":
+        end = _scan_quoted_once(text, i, backslash_escapes=False)
+    return len(text) if end is None else end
+
+
+def _scan_quoted_once(text: str, i: int, backslash_escapes: bool) -> Optional[int]:
     quote, j = text[i], i + 1
     while j < len(text):
         ch = text[j]
-        if ch == "\\" and quote != "`":
+        if ch == "\\" and backslash_escapes:
             j += 2
             continue
         if ch == quote:
@@ -245,7 +255,7 @@ def _scan_quoted(text: str, i: int) -> int:
                 continue
             return j + 1
         j += 1
-    return len(text)
+    return None
 
 
 def _strip_sql_comments(sql: str) -> str:
@@ -299,7 +309,7 @@ def _column(line: str):
     if not line or _CONSTRAINT_RE.match(line):
         return None
     index_def = _INDEX_DEF_RE.match(line)
-    if index_def and index_def.group(2).lower() not in _SQL_TYPES:
+    if index_def and not _SIZE_ARGS_RE.match(index_def.group("args")):
         return None
     m = _COLUMN_RE.match(line)
     if not m:
