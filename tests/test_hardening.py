@@ -21,6 +21,8 @@ from okfgen.sources.bigquery import BigQuerySource
 from okfgen.sources.ckan import CkanSource
 from okfgen.sources.firebase import FirebaseSource
 from okfgen.sources.scan import scan_directory
+from okfgen.sources.socrata import SocrataSource
+from okfgen.sources.webdocs import WebDocsSource
 from okfgen.validate import validate_bundle
 from okfgen.visualize import build_graph_data
 
@@ -326,3 +328,90 @@ def test_git_timeout_error_has_no_chained_command(monkeypatch):
     with pytest.raises(SourceError) as err:
         git_mod.GitSource(f"https://{SECRET}@github.com/o/r.git").build()
     assert err.value.__suppress_context__ and err.value.__cause__ is None
+
+
+# --- final review: credentials in web/CKAN/Socrata inputs, @-in-path URLs ---
+
+TOKEN = "TOK123secret"
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (f"ckan:https://u:{TOKEN}@portal/dataset/x", "ckan:https://portal/dataset/x"),
+    (f"socrata:https://u:{TOKEN}@data.x.gov/d/abcd-1234", "socrata:https://data.x.gov/d/abcd-1234"),
+    (f"socrata:u:{TOKEN}@data.x.gov/abcd-1234", "socrata:data.x.gov/abcd-1234"),
+    (f"  https://u:{TOKEN}@host/x.git", "  https://host/x.git"),
+    (f"https://user:SEC/RET{TOKEN}@github.com/o/r.git", "https://github.com/o/r.git"),
+    ("https://unpkg.com/pkg@1.0/docs", "https://unpkg.com/pkg@1.0/docs"),
+    ("https://host:8080/pkg@1.0", "https://host:8080/pkg@1.0"),
+    ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+    ("schema:C:\\data\\x.json", "schema:C:\\data\\x.json"),
+    ("bq:my-project", "bq:my-project"),
+])
+def test_redact_url_handles_prefixes_and_leaves_plain_urls(raw, expected):
+    assert git_mod.redact_url(raw) == expected
+
+
+def test_git_resource_base_keeps_at_sign_in_path():
+    src = git_mod.GitSource("https://example.org/o/r@v2.git")
+    assert src._web_resource_base("https://example.org/o/r@v2.git") == "https://example.org/o/r@v2"
+
+
+def _no_network(*args, **kwargs):
+    raise AssertionError("must reject credentials before any request")
+
+
+@pytest.mark.parametrize("make", [
+    lambda: type("W", (WebDocsSource,), {"_fetch": _no_network})(
+        f"https://oauth2:{TOKEN}@gitlab.corp/group/proj"),
+    lambda: type("C", (CkanSource,), {"_api": _no_network})(
+        f"ckan:https://u:{TOKEN}@portal/dataset/x"),
+    lambda: type("S", (SocrataSource,), {"_get": _no_network})(
+        f"socrata:https://u:{TOKEN}@data.x.gov/d/abcd-1234"),
+    lambda: type("S2", (SocrataSource,), {"_get": _no_network})(
+        f"socrata:u:{TOKEN}@data.x.gov/abcd-1234"),
+])
+def test_http_adapters_reject_embedded_credentials(make):
+    with pytest.raises(SourceError) as err:
+        make().build()
+    assert TOKEN not in str(err.value)
+    assert "credentials" in str(err.value)
+
+
+@pytest.mark.parametrize("source", [
+    f"https://oauth2:{TOKEN}@gitlab.corp/group/proj",
+    f"ckan:https://u:{TOKEN}@portal/dataset/x",
+    f"socrata:https://u:{TOKEN}@data.x.gov/d/abcd-1234",
+])
+def test_cli_and_mcp_never_echo_tokens(source, capsys):
+    from okfgen.cli import main
+    assert main(["generate", source]) == 2
+    captured = capsys.readouterr()
+    assert TOKEN not in captured.err and TOKEN not in captured.out
+    assert TOKEN not in generate_bundle(source)
+
+
+# --- final review: remaining PyYAML error types, lone surrogates ------------
+
+@needs_pyyaml
+def test_tag_constructor_errors_become_frontmatter_errors(tmp_path):
+    with pytest.raises(yamlfm.FrontmatterError):
+        yamlfm.parse("x: !!bool abc")
+    _write(tmp_path / "index.md", "---\nokf_version: !!timestamp x\n---\n# Index\n")
+    _write(tmp_path / "c.md", "---\ntype: Thing\n---\nbody\n")
+    assert validate_bundle(str(tmp_path)).conformant
+
+
+def test_lone_surrogates_do_not_crash_the_pipeline(tmp_path):
+    from okfgen.cli import main
+    schema = tmp_path / "s.json"
+    # json.loads turns "\ud800" into a lone surrogate, which UTF-8 cannot encode.
+    schema.write_text(
+        '{"project":"p","title":"T \\ud800","description":"bad \\ud800 x","datasets":'
+        '[{"id":"s","description":"d \\udfff","tables":[{"name":"t","description":"x \\ud800",'
+        '"columns":[{"name":"id","type":"STRING","description":"c \\ud800"}]}]}]}',
+        encoding="utf-8")
+    out = tmp_path / "b"
+    assert main(["generate", f"schema:{schema}", "-o", str(out)]) == 0
+    assert main(["enrich", str(out)]) == 0
+    assert main(["visualize", str(out)]) == 0
+    assert main(["skill", str(out), "-o", str(tmp_path / "sk")]) == 0

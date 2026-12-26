@@ -13,7 +13,7 @@ from urllib.parse import urldefrag, urljoin, urlparse
 from urllib.request import Request, urlopen
 
 from ..model import Bundle, Concept, LogEntry, slugify, utcnow_iso
-from .base import Source, SourceError
+from .base import Source, SourceError, reject_credentials
 
 _USER_AGENT = "okfgen/0.1 (+https://github.com/GoogleCloudPlatform/knowledge-catalog)"
 _SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header"}
@@ -95,6 +95,7 @@ class WebDocsSource(Source):
             raise SourceError(f"Failed to fetch {url}: {exc}") from exc
 
     def build(self) -> Bundle:
+        reject_credentials(self.input_value)
         seed = self.input_value.strip()
         max_pages = int(self.options.get("max_pages", 25))
         max_depth = int(self.options.get("max_depth", 2))

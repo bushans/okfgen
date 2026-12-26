@@ -60,7 +60,7 @@ def render_html(bundle: LoadedBundle, title: Optional[str] = None) -> str:
 def visualize(bundle_dir: str, out_path: str, title: Optional[str] = None) -> str:
     bundle = load_bundle(bundle_dir)
     html = render_html(bundle, title=title)
-    Path(out_path).write_text(html, encoding="utf-8")
+    Path(out_path).write_text(html, encoding="utf-8", errors="replace")  # lone surrogates
     return out_path
 
 

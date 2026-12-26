@@ -24,7 +24,7 @@ from urllib.request import Request, urlopen
 
 from ..model import (Bundle, Concept, LogEntry, make_source, slugify, unique_paths,
                      utcnow_iso)
-from .base import Source, SourceError
+from .base import Source, SourceError, reject_credentials
 
 _PREFIX = "ckan:"
 _UA = "okfgen/0.1 (+https://github.com/GoogleCloudPlatform/knowledge-catalog)"
@@ -57,6 +57,7 @@ class CkanSource(Source):
         return data["result"]
 
     def _parse_input(self) -> str:
+        reject_credentials(self.input_value)
         raw = _strip_prefix(self.input_value)
         if not raw.startswith(("http://", "https://")):
             raise SourceError("ckan: input must be an https URL (portal or dataset page).")

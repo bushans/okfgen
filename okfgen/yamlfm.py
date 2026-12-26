@@ -160,7 +160,8 @@ class FrontmatterError(ValueError):
 
 
 # Non-syntax failures a parser can hit on hostile or malformed input.
-_VALUE_ERRORS = (ValueError, OverflowError, RecursionError, TypeError, IndexError)
+_VALUE_ERRORS = (ValueError, OverflowError, RecursionError, TypeError, IndexError,
+                 KeyError, AttributeError)  # e.g. `!!bool abc`, `!!timestamp x`
 
 
 # --- fallback parser (used only when PyYAML is absent) ----------------------

@@ -208,7 +208,8 @@ def enrich_bundle(
             report.concepts_changed += 1
             dest = out_root / c.path
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(yamlfm.dump_document(fm, body), encoding="utf-8")
+            dest.write_text(yamlfm.dump_document(fm, body), encoding="utf-8",
+                            errors="replace")  # lone surrogates from source text
 
     _append_log(out_root, report)
     report.notes.append(f"table concepts indexed: {len(table_index)}")

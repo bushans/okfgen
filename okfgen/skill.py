@@ -171,7 +171,7 @@ def build_skill(input_value: str, out_dir: str, *, name: Optional[str] = None,
     description = synthesize_description(bundle, title, use_llm=use_llm)
 
     (out / "SKILL.md").write_text(_render_skill_md(bundle, skill_name, description),
-                                  encoding="utf-8")
+                                  encoding="utf-8", errors="replace")  # lone surrogates
 
     return SkillResult(
         out_dir=out, name=skill_name, description=description,

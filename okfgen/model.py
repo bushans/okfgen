@@ -13,6 +13,10 @@ from . import yamlfm
 
 RESERVED_FILENAMES = {"index.md", "log.md"}
 
+# Text from sources can contain lone surrogates (e.g. "\ud800" in JSON), which
+# UTF-8 cannot encode; replace them instead of crashing mid-write.
+_ENCODE_ERRORS = "replace"
+
 # Conventional body headings that carry meaning in OKF v0.2 (SPEC.md §4.2).
 # `# Citations` is retained for legacy v0.1 bundles; v0.2 moves provenance to the
 # `sources` frontmatter field.
@@ -230,11 +234,13 @@ def write_bundle(bundle: Bundle, out_dir: Path, overwrite: bool = False) -> Dict
     for c in bundle.concepts:
         dest = out_dir / Path(c.path)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(c.render(), encoding="utf-8")
+        dest.write_text(c.render(), encoding="utf-8", errors=_ENCODE_ERRORS)
         written += 1
 
-    (out_dir / "index.md").write_text(render_root_index(bundle), encoding="utf-8")
+    (out_dir / "index.md").write_text(render_root_index(bundle), encoding="utf-8",
+                                      errors=_ENCODE_ERRORS)
     if bundle.log_entries:
-        (out_dir / "log.md").write_text(render_log(bundle), encoding="utf-8")
+        (out_dir / "log.md").write_text(render_log(bundle), encoding="utf-8",
+                                        errors=_ENCODE_ERRORS)
 
     return {"concepts": written, "files": written + 1 + (1 if bundle.log_entries else 0)}

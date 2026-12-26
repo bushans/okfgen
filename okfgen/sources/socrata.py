@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from ..model import Bundle, Concept, LogEntry, make_source, slugify, utcnow_iso
-from .base import Source, SourceError
+from .base import Source, SourceError, reject_credentials
 
 _PREFIX = "socrata:"
 _UA = "okfgen/0.1 (+https://github.com/GoogleCloudPlatform/knowledge-catalog)"
@@ -51,6 +51,7 @@ class SocrataSource(Source):
             raise SourceError(f"Socrata request failed: {url}: {exc}") from exc
 
     def _parse_input(self):
+        reject_credentials(self.input_value)
         raw = _strip_prefix(self.input_value)
         # Domain: from the URL host, or the first path segment when scheme-less.
         if raw.startswith(("http://", "https://")):

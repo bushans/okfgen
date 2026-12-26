@@ -10,7 +10,7 @@ from . import __version__
 from .detect import build_source
 from .model import write_bundle
 from .sources import REGISTRY, SourceError
-from .sources.git import redact_url
+from .sources.base import redact_url
 from .validate import validate_bundle
 
 

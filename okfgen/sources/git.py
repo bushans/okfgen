@@ -9,37 +9,22 @@ import tempfile
 from pathlib import Path
 
 from ..model import Bundle
-from .base import Source, SourceError
+from .base import Source, SourceError, redact_url, url_userinfo
 from .scan import scan_directory
 
 
-# `scheme://<userinfo>@rest`. Greedy up to the last "@" so a password holding
-# "#", "?" or "/" (which a URL parser would treat as the end of the host) is
-# still removed in full. An "@" inside a repo path would be over-redacted,
-# which is the safe failure for a credential filter.
-_USERINFO_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*://)(.*)@")
 _MIN_SECRET_LEN = 4  # don't scrub trivial user names like "git" from output
-
-
-def _userinfo(url: str) -> str:
-    m = _USERINFO_RE.match(url)
-    return m.group(2) if m else ""
-
-
-def redact_url(url: str) -> str:
-    """Drop `user:token@` from a URL so credentials are only ever passed to
-    `git clone` and never written to the bundle, logs, or an error message."""
-    return _USERINFO_RE.sub(r"\1", url, count=1)
 
 
 def _scrub(text: str, url: str) -> str:
     """Remove the credentials of `url` from arbitrary text (e.g. git stderr)."""
-    userinfo = _userinfo(url)
+    userinfo = url_userinfo(url)
     if not userinfo:
         return text
     text = text.replace(url, redact_url(url)).replace(userinfo + "@", "")
     secret = userinfo.split(":", 1)[1] if ":" in userinfo else userinfo
     return text.replace(secret, "***") if len(secret) >= _MIN_SECRET_LEN else text
+
 
 # Recognize common git remote spellings.
 _GIT_URL_RE = re.compile(
