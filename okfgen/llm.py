@@ -13,7 +13,7 @@ import warnings
 from typing import List, Optional
 
 # Latest capable model per the current Anthropic lineup.
-_DEFAULT_MODEL = os.environ.get("OKFGEN_LLM_MODEL", "claude-opus-4-8")
+_DEFAULT_MODEL = os.environ.get("OKFGEN_LLM_MODEL", "claude-opus-5-5")
 
 
 def _warn(reason: str) -> None:

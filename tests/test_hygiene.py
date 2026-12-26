@@ -130,3 +130,13 @@ def test_llm_success_returns_text(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setitem(sys.modules, "anthropic", _fake_anthropic(create))
     assert llm.synthesize_answer("q", "c") == "A sentence."
+
+
+def test_default_llm_model_is_current(monkeypatch):
+    import importlib
+    monkeypatch.delenv("OKFGEN_LLM_MODEL", raising=False)
+    assert importlib.reload(llm)._DEFAULT_MODEL == "claude-opus-5-5"
+    monkeypatch.setenv("OKFGEN_LLM_MODEL", "claude-sonnet-5-5")
+    assert importlib.reload(llm)._DEFAULT_MODEL == "claude-sonnet-5-5"
+    monkeypatch.delenv("OKFGEN_LLM_MODEL")
+    importlib.reload(llm)
