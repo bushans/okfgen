@@ -71,14 +71,15 @@ def _read_text(path: Path, limit: int = 200_000) -> Optional[str]:
         return None
     if b"\x00" in data[:4096]:  # binary
         return None
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
+    # utf-8 first; then cp1252, the usual encoding of non-UTF-8 files from
+    # Windows (it maps 0x80-0x9f to real punctuation like ’ instead of C1
+    # control codes); latin-1 last, since it accepts any byte sequence.
+    for encoding in ("utf-8", "cp1252", "latin-1"):
         try:
-            text = data.decode("latin-1")
+            return data.decode(encoding)[:limit]
         except UnicodeDecodeError:
-            return None
-    return text[:limit]
+            continue
+    return None
 
 
 def _mtime_iso(path: Path) -> Optional[str]:

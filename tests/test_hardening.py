@@ -50,7 +50,8 @@ def test_validate_survives_malformed_root_index(tmp_path):
 def test_load_bundle_skips_unparseable_concept(tmp_path):
     _write(tmp_path / "good.md", "---\ntype: Thing\ntitle: Good\n---\nbody\n")
     _write(tmp_path / "bad.md", "---\ntype: [unclosed\n---\nbody\n")
-    bundle = load_bundle(str(tmp_path))
+    with pytest.warns(UserWarning, match="skipped 1 unparseable"):
+        bundle = load_bundle(str(tmp_path))
     assert [c.path for c in bundle.concepts] == ["good.md"]
     assert bundle.skipped == ["bad.md"]
 
@@ -260,3 +261,68 @@ def test_mcp_skill_refuses_nonempty_dir_by_default(tmp_path):
     assert make_skill(f"schema:{schema}", out_dir=str(out)).startswith("error:")
     assert (out / "SKILL.md").read_text(encoding="utf-8") == "KEEP ME"
     assert "Wrote skill" in make_skill(f"schema:{schema}", out_dir=str(out), overwrite=True)
+
+
+# --- follow-up review: crash paths and remaining credential leaks -----------
+
+@needs_pyyaml
+def test_load_bundle_warns_and_skips_invalid_date(tmp_path):
+    _write(tmp_path / "good.md", "---\ntype: Thing\n---\nbody\n")
+    _write(tmp_path / "bad.md", "---\ntype: Thing\ntimestamp: 2024-02-30\n---\nbody\n")
+    with pytest.warns(UserWarning, match="skipped 1 unparseable"):
+        bundle = load_bundle(str(tmp_path))
+    assert bundle.skipped == ["bad.md"]
+
+
+@needs_pyyaml
+def test_validate_survives_invalid_date_in_root_index(tmp_path):
+    _write(tmp_path / "index.md", "---\nokf_version: 2024-02-30\n---\n# Index\n")
+    _write(tmp_path / "c.md", "---\ntype: Thing\n---\nbody\n")
+    assert validate_bundle(str(tmp_path)).conformant
+
+
+def test_scan_writes_parseable_frontmatter_for_cp1252_readme(tmp_path):
+    (tmp_path / "README.md").write_bytes(b"# Bob\x92s Tool\n\nHello.\n")
+    bundle = scan_directory(tmp_path, title="t", source_label="t")
+    write_bundle(bundle, tmp_path / "out")
+    loaded = load_bundle(str(tmp_path / "out"))
+    assert not loaded.skipped
+    overview = loaded.get("overview.md")
+    assert overview.description == "Bob\u2019s Tool"  # cp1252 0x92 is a right quote
+
+
+@pytest.mark.parametrize("url", [
+    f"https://user:{SECRET}@github.com/o/r.git",
+    "https://user:SEC#RET123@github.com/o/r.git",
+    "https://user:SEC?RET123@github.com/o/r.git",
+    "https://user:SEC/RET123@github.com/o/r.git",
+])
+def test_redact_url_removes_all_userinfo(url):
+    redacted = git_mod.redact_url(url)
+    assert "SEC" not in redacted and "user" not in redacted
+    assert redacted.startswith("https://") and redacted.endswith("github.com/o/r.git")
+
+
+def test_scrub_leaves_ssh_git_user_output_readable():
+    url = "ssh://git@github.com/o/r.git"
+    text = "github.com: git-upload-pack 'o/r.git' failed"
+    assert git_mod._scrub(text, url) == text
+
+
+def test_cli_generate_does_not_print_credentials(monkeypatch, capsys):
+    from okfgen.cli import main
+    monkeypatch.setattr(git_mod.shutil, "which", lambda _: "git")
+    monkeypatch.setattr(git_mod.subprocess, "run", _fake_clone(128, "fatal: nope"))
+    assert main(["generate", f"https://user:{SECRET}@github.com/o/r.git", "--type", "git"]) == 2
+    captured = capsys.readouterr()
+    assert SECRET not in captured.err and SECRET not in captured.out
+
+
+def test_git_timeout_error_has_no_chained_command(monkeypatch):
+    def run(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd, 1)
+    monkeypatch.setattr(git_mod.shutil, "which", lambda _: "git")
+    monkeypatch.setattr(git_mod.subprocess, "run", run)
+    with pytest.raises(SourceError) as err:
+        git_mod.GitSource(f"https://{SECRET}@github.com/o/r.git").build()
+    assert err.value.__suppress_context__ and err.value.__cause__ is None

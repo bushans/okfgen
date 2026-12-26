@@ -126,3 +126,43 @@ def test_parse_raises_frontmatter_error_on_invalid_yaml():
         pytest.skip("PyYAML not installed")
     with pytest.raises(yamlfm.FrontmatterError):
         yamlfm.parse("type: [unclosed")
+
+
+# --- follow-up review: C1 controls, parse errors, fallback regressions ------
+
+@pytest.mark.parametrize("value", ["Bob\x92s Tool", "nel\x85here", "c1\x9f", "nonchar\ufffe",
+                                   "lone\ud800surrogate"])
+def test_unsafe_unicode_roundtrips(parser_mode, value):
+    assert _roundtrip({"type": "T", "description": value})["description"] == value
+
+
+@pytest.mark.parametrize("text", ["timestamp: 2024-02-30", "n: !!int abc"])
+def test_pyyaml_value_errors_become_frontmatter_errors(text):
+    if yamlfm._pyyaml is None:
+        pytest.skip("PyYAML not installed")
+    with pytest.raises(yamlfm.FrontmatterError):
+        yamlfm.parse(text)
+
+
+@pytest.mark.parametrize("text", ['a: "\\xZZ"', 'a: "\\UFFFFFFFF"'])
+def test_fallback_bad_escapes_become_frontmatter_errors(monkeypatch, text):
+    monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    with pytest.raises(yamlfm.FrontmatterError):
+        yamlfm.parse(text)
+
+
+def test_fallback_comment_after_key_keeps_block(monkeypatch):
+    monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    fm = yamlfm.parse("tags: # c\n  - a\nsources:  # provenance\n  - resource: x\n")
+    assert fm == {"tags": ["a"], "sources": [{"resource": "x"}]}
+
+
+def test_fallback_value_on_next_line_is_a_scalar(monkeypatch):
+    monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    fm = yamlfm.parse("type:\n  Table\ndescription:\n  line one\n  line two\n")
+    assert fm == {"type": "Table", "description": "line one line two"}
+
+
+def test_fallback_skips_garbage_lines_at_top_level(monkeypatch):
+    monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    assert yamlfm.parse("not a key line\ntype: T\n") == {"type": "T"}

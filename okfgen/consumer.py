@@ -9,6 +9,7 @@ only on markdown + frontmatter, never on producer tooling.
 from __future__ import annotations
 
 import re
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -166,5 +167,12 @@ def load_bundle(bundle_dir: str) -> LoadedBundle:
             external_links=list(dict.fromkeys(external)),
         ))
 
+    if skipped:
+        # Surface on stderr (CLI and MCP alike) so omitted concepts aren't silent.
+        warnings.warn(
+            f"okfgen: skipped {len(skipped)} unparseable file(s) in {root}: "
+            + ", ".join(skipped[:5]) + (" ..." if len(skipped) > 5 else ""),
+            UserWarning, stacklevel=2,
+        )
     return LoadedBundle(directory=root, concepts=concepts, okf_version=okf_version,
                         skipped=skipped)

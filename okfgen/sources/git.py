@@ -7,29 +7,39 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 from ..model import Bundle
 from .base import Source, SourceError
 from .scan import scan_directory
 
 
-def _redact(url: str) -> str:
+# `scheme://<userinfo>@rest`. Greedy up to the last "@" so a password holding
+# "#", "?" or "/" (which a URL parser would treat as the end of the host) is
+# still removed in full. An "@" inside a repo path would be over-redacted,
+# which is the safe failure for a credential filter.
+_USERINFO_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*://)(.*)@")
+_MIN_SECRET_LEN = 4  # don't scrub trivial user names like "git" from output
+
+
+def _userinfo(url: str) -> str:
+    m = _USERINFO_RE.match(url)
+    return m.group(2) if m else ""
+
+
+def redact_url(url: str) -> str:
     """Drop `user:token@` from a URL so credentials are only ever passed to
-    `git clone` and never written to the bundle or an error message."""
-    parts = urlsplit(url)
-    if parts.scheme and "@" in parts.netloc:
-        return urlunsplit(parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]))
-    return url
+    `git clone` and never written to the bundle, logs, or an error message."""
+    return _USERINFO_RE.sub(r"\1", url, count=1)
 
 
 def _scrub(text: str, url: str) -> str:
     """Remove the credentials of `url` from arbitrary text (e.g. git stderr)."""
-    safe = _redact(url)
-    if safe == url:
+    userinfo = _userinfo(url)
+    if not userinfo:
         return text
-    userinfo = urlsplit(url).netloc.rsplit("@", 1)[0]
-    return text.replace(url, safe).replace(userinfo, "***")
+    text = text.replace(url, redact_url(url)).replace(userinfo + "@", "")
+    secret = userinfo.split(":", 1)[1] if ":" in userinfo else userinfo
+    return text.replace(secret, "***") if len(secret) >= _MIN_SECRET_LEN else text
 
 # Recognize common git remote spellings.
 _GIT_URL_RE = re.compile(
@@ -79,7 +89,7 @@ class GitSource(Source):
                 ["git", "clone", "--depth", "1", "--quiet", url, str(clone_dir)],
                 capture_output=True, text=True, timeout=self.options.get("timeout", 300),
             )
-            safe_url = _redact(url)
+            safe_url = redact_url(url)
             if proc.returncode != 0:
                 detail = _scrub(proc.stderr.strip() or proc.stdout.strip(), url)
                 raise SourceError(f"git clone failed for {safe_url}:\n{detail}")
@@ -91,13 +101,15 @@ class GitSource(Source):
             )
             return bundle
         except subprocess.TimeoutExpired:
-            raise SourceError(f"git clone timed out for {_redact(url)}")
+            # `from None`: the chained TimeoutExpired carries the raw command,
+            # credentials included.
+            raise SourceError(f"git clone timed out for {redact_url(url)}") from None
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
     def _web_resource_base(self, url: str) -> str:
         """Best-effort https browse URL for building `resource` links."""
-        u = _redact(url)
+        u = redact_url(url)
         if u.startswith("git@"):
             host, _, path = u[4:].partition(":")
             u = f"https://{host}/{path}"

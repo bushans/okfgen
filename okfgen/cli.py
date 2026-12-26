@@ -10,6 +10,7 @@ from . import __version__
 from .detect import build_source
 from .model import write_bundle
 from .sources import REGISTRY, SourceError
+from .sources.git import redact_url
 from .validate import validate_bundle
 
 
@@ -141,7 +142,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
         return 2
 
     print(f"[okfgen] source type: {source.kind}", file=sys.stderr)
-    print(f"[okfgen] ingesting: {args.input}", file=sys.stderr)
+    print(f"[okfgen] ingesting: {redact_url(args.input)}", file=sys.stderr)
     try:
         bundle = source.build()
     except SourceError as exc:

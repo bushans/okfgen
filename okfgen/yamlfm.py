@@ -41,8 +41,10 @@ _PREFERRED_ORDER = [
 # Plain scalars YAML 1.1 readers (incl. PyYAML) would turn into bool/null.
 _YAML11_SPECIAL = {"true", "false", "null", "yes", "no", "on", "off", "y", "n", "~"}
 _DATEISH = _re.compile(r"^\d{4}-\d{2}-\d{2}")
-# Control characters plus the extra line breaks YAML recognizes (NEL, LS, PS).
-_UNSAFE_CHARS = _re.compile("[\x00-\x1f\x7f\x85\u2028\u2029]")
+# Characters a YAML reader rejects or treats as line breaks when written raw:
+# C0/C1 controls (incl. NEL), LS/PS, lone surrogates and the U+FFFE/FFFF
+# non-characters. They are written as escapes inside double quotes instead.
+_UNSAFE_CHARS = _re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff]")
 _SIMPLE_ESCAPES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
@@ -157,6 +159,10 @@ class FrontmatterError(ValueError):
     """Raised when a frontmatter block is not parseable YAML."""
 
 
+# Non-syntax failures a parser can hit on hostile or malformed input.
+_VALUE_ERRORS = (ValueError, OverflowError, RecursionError, TypeError, IndexError)
+
+
 # --- fallback parser (used only when PyYAML is absent) ----------------------
 # Covers the YAML subset OKF bundles use: block mappings, block sequences
 # (including sequences of mappings like `sources`), flow `[...]`/`{...}`,
@@ -177,16 +183,26 @@ def _indent(line: str) -> int:
 def _fallback_parse(fm: str) -> Dict[str, Any]:
     lines = [l.rstrip() for l in fm.splitlines()
              if l.strip() and not l.strip().startswith("#")]
-    result = _parse_block(lines)
-    return result if isinstance(result, dict) else {}
+    if not lines:
+        return {}
+    base = min(_indent(l) for l in lines)
+    lines = [l[base:] for l in lines]
+    # Frontmatter is a mapping; stray non-key lines are skipped, not fatal.
+    return {} if lines[0].startswith("-") else _parse_mapping(lines)
 
 
 def _parse_block(lines: List[str]) -> Any:
+    """Parse the indented block under a key or sequence item."""
     if not lines:
         return ""
     base = min(_indent(l) for l in lines)
     lines = [l[base:] for l in lines]
-    return _parse_sequence(lines) if lines[0].startswith("-") else _parse_mapping(lines)
+    if lines[0].startswith("-"):
+        return _parse_sequence(lines)
+    if _KEY_RE.match(lines[0]):
+        return _parse_mapping(lines)
+    # A plain scalar continued onto indented lines: YAML folds them with spaces.
+    return _parse_inline(" ".join(l.strip() for l in lines))
 
 
 def _children(lines: List[str], start: int, allow_dash: bool) -> Tuple[List[str], int]:
@@ -204,7 +220,8 @@ def _parse_mapping(lines: List[str]) -> Dict[str, Any]:
     i = 0
     while i < len(lines):
         m = _KEY_RE.match(lines[i])
-        rest = (m.group(2) or "") if m else ""
+        # A trailing comment (`tags:  # note`) must not hide the block below.
+        rest = _strip_comment(m.group(2) or "") if m else ""
         child, nxt = _children(lines, i + 1, allow_dash=bool(m) and not rest.strip())
         if m:
             result[m.group(1)] = _parse_inline(rest) if rest.strip() else _parse_block(child)
@@ -345,7 +362,12 @@ def parse(fm: Optional[str]) -> Dict[str, Any]:
     if _pyyaml is not None:
         try:
             loaded = _pyyaml.safe_load(fm)
-        except _pyyaml.YAMLError as exc:
+        # Beyond YAMLError, PyYAML raises ValueError for impossible dates or bad
+        # `!!int` tags and RecursionError for pathologically deep nesting.
+        except (_pyyaml.YAMLError,) + _VALUE_ERRORS as exc:
             raise FrontmatterError(f"invalid YAML frontmatter: {exc}") from exc
         return loaded if isinstance(loaded, dict) else {}
-    return _fallback_parse(fm)
+    try:
+        return _fallback_parse(fm)
+    except _VALUE_ERRORS as exc:  # e.g. a malformed "\xZZ" escape
+        raise FrontmatterError(f"invalid YAML frontmatter: {exc}") from exc
