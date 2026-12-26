@@ -1,0 +1,153 @@
+"""Batch B correctness fixes: crawler redirects and bad links, Socrata IDs,
+CKAN query encoding, the SQL DDL parser, and manifest parsing."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from okfgen.sources import ckan as ckan_mod
+from okfgen.sources.ckan import CkanSource
+from okfgen.sources.schema import SchemaSource
+from okfgen.sources.scan import scan_directory
+from okfgen.sources.socrata import SocrataSource
+from okfgen.sources.webdocs import WebDocsSource
+
+
+def _write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+# --- crawler: redirects and malformed links ----------------------------------
+
+class _Site(WebDocsSource):
+    """URL -> (html, final URL after redirects)."""
+
+    pages = {
+        "https://d.example/docs": ("<title>Docs</title><a href='intro'>i</a>"
+                                   "<a href='/out'>o</a><a href='http://['>bad</a>",
+                                   "https://d.example/docs/"),
+        "https://d.example/docs/intro": ("<title>Intro</title>", "https://d.example/docs/intro"),
+        "https://d.example/out": ("<title>Evil</title>", "https://evil.example/x"),
+    }
+
+    def _fetch(self, url):
+        return self.pages.get(url)
+
+
+def test_crawl_resolves_links_against_the_redirected_url():
+    bundle = _Site("https://d.example/docs").build()
+    titles = {c.title for c in bundle.concepts}
+    assert "Intro" in titles  # "intro" resolved against /docs/, not /
+    assert {c.resource for c in bundle.concepts if c.title == "Docs"} == {"https://d.example/docs/"}
+
+
+def test_crawl_skips_pages_redirected_to_another_host():
+    bundle = _Site("https://d.example/docs").build()
+    assert "Evil" not in {c.title for c in bundle.concepts}
+
+
+def test_malformed_link_does_not_abort_the_crawl():
+    links = WebDocsSource("https://d.example/")._same_host_links(
+        "https://d.example/", ["http://[", "/ok"], "d.example")
+    assert links == ["https://d.example/ok"]
+
+
+# --- Socrata dataset ids -------------------------------------------------------
+
+class _Soc(SocrataSource):
+    def _get(self, url):
+        raise AssertionError("no network in tests")
+
+
+@pytest.mark.parametrize("inp, expected", [
+    ("socrata:https://data.x.gov/Transport/traffic-data/abcd-1234", "abcd-1234"),
+    ("socrata:https://data.x.gov/d/abcd-1234.json", "abcd-1234"),
+    ("socrata:https://data.x.gov/resource/wxyz-9876?$limit=5", "wxyz-9876"),
+    ("socrata:data.x.gov/street-tree-data/abcd-1234", "abcd-1234"),
+])
+def test_socrata_id_matches_whole_path_segments(inp, expected):
+    assert _Soc(inp)._parse_input() == ("data.x.gov", expected)
+
+
+def test_socrata_dataset_option_takes_priority():
+    src = _Soc("socrata:https://data.x.gov/d/abcd-1234", options={"dataset": "wxyz-9876"})
+    assert src._parse_input() == ("data.x.gov", "wxyz-9876")
+
+
+# --- CKAN query encoding -------------------------------------------------------
+
+def test_ckan_api_url_encodes_parameters(monkeypatch):
+    seen = []
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, *a):
+            return b'{"success": true, "result": {}}'
+
+    def fake_urlopen(req, timeout=None):
+        seen.append(req.full_url)
+        return _Resp()
+
+    monkeypatch.setattr(ckan_mod, "urlopen", fake_urlopen)
+    src = CkanSource("ckan:https://portal/dataset/x")
+    src._base = "https://portal"
+    src._api("package_show", id="a&x=1 b")
+    assert seen == ["https://portal/api/3/action/package_show?id=a%26x%3D1+b"]
+
+
+# --- SQL DDL parser ---------------------------------------------------------------
+
+def test_sql_parser_handles_real_world_ddl(tmp_path):
+    sql = tmp_path / "shop.sql"
+    sql.write_text(
+        "-- orders live in sales\n"
+        "CREATE TABLE IF NOT EXISTS `sales`.`orders` (\n"
+        "  `id` INT NOT NULL,\n"
+        "  amount DECIMAL(10, 2) DEFAULT 0,\n"
+        "  note VARCHAR(255) /* free text, may hold (parens) */,\n"
+        "  PRIMARY KEY (id)\n"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8;\n"
+        "CREATE TABLE b (x TEXT);\n",
+        encoding="utf-8")
+    data = SchemaSource(str(sql))._parse_sql(sql.read_text(encoding="utf-8"), "shop")
+    tables = {(d["id"], t["name"]): t for d in data["datasets"] for t in d["tables"]}
+    assert set(tables) == {("sales", "orders"), ("shop", "b")}
+    cols = {c["name"]: c["type"] for c in tables[("sales", "orders")]["columns"]}
+    assert cols == {"id": "INT", "amount": "DECIMAL(10, 2)", "note": "VARCHAR(255)"}
+    assert tables[("shop", "b")]["columns"] == [{"name": "x", "type": "TEXT", "mode": ""}]
+
+
+# --- manifests ------------------------------------------------------------------
+
+def _deps_body(root: Path) -> str:
+    bundle = scan_directory(root, title="x", source_label="x")
+    return next((c.body for c in bundle.concepts if c.path == "dependencies.md"), "")
+
+
+def test_pyproject_lists_only_declared_dependencies(tmp_path):
+    _write(tmp_path / "pyproject.toml", (
+        '[project]\nname = "demo"\nreadme = "README.md"\nlicense = { text = "Apache-2.0" }\n'
+        'keywords = ["okf", "graphs"]\n'
+        'dependencies = [\n  "requests>=2",\n  "PyYAML ; python_version >= \'3.9\'",\n]\n\n'
+        '[project.optional-dependencies]\ndev = ["pytest>=7", "build"]\n\n'
+        '[tool.poetry.dependencies]\npython = "^3.9"\nhttpx = "^0.27"\n'
+    ))
+    deps = _deps_body(tmp_path)
+    for name in ("requests", "PyYAML", "pytest", "build", "httpx"):
+        assert f"`{name}`" in deps
+    for noise in ("README.md", "Apache-2.0", "okf", "graphs", "demo", "python"):
+        assert f"`{noise}`" not in deps
+
+
+@pytest.mark.parametrize("content", ["[]", '{"dependencies": ["a", "b"]}', '"just a string"'])
+def test_package_json_of_unexpected_shape_is_ignored(tmp_path, content):
+    _write(tmp_path / "package.json", content)
+    assert "package.json" not in _deps_body(tmp_path)

@@ -28,7 +28,9 @@ from .base import Source, SourceError, reject_credentials
 
 _PREFIX = "socrata:"
 _UA = "okfgen/0.1 (+https://github.com/GoogleCloudPlatform/knowledge-catalog)"
-_ID_RE = re.compile(r"[a-z0-9]{4}-[a-z0-9]{4}")
+# A 4x4 id as a whole path segment, so "traffic-data" in a slug is not matched.
+_ID_RE = re.compile(r"(?:^|/)([a-z0-9]{4}-[a-z0-9]{4})(?=$|[/.?#])")
+_ID_ONLY_RE = re.compile(r"^[a-z0-9]{4}-[a-z0-9]{4}$")
 
 
 def _strip_prefix(value: str) -> str:
@@ -65,13 +67,16 @@ class SocrataSource(Source):
         if not domain:
             raise SourceError("socrata: input must include a portal domain.")
 
-        m = _ID_RE.search(tail) or _ID_RE.search(self.options.get("dataset", "") or "")
-        if not m:
+        option = (self.options.get("dataset") or "").strip()
+        if _ID_ONLY_RE.match(option):
+            return domain, option
+        ids = _ID_RE.findall(tail)
+        if not ids:
             raise SourceError(
                 "No Socrata dataset id (4x4, e.g. erm2-nwe9) found. Pass one in the "
                 "URL or via --dataset."
             )
-        return domain, m.group(0)
+        return domain, ids[-1]  # the id is the last 4x4 segment (e.g. after a slug)
 
     def build(self) -> Bundle:
         domain, dataset_id = self._parse_input()

@@ -168,30 +168,20 @@ class SchemaSource(Source):
     # --- minimal SQL DDL parsing -------------------------------------------
 
     def _parse_sql(self, sql: str, default_ds: str) -> Dict:
-        """Parse a handful of `CREATE TABLE name (col type, ...);` statements."""
+        """Parse `CREATE TABLE name (col type, ...) [table options];` statements."""
+        sql = _SQL_COMMENT_RE.sub(" ", sql)
         datasets: Dict[str, Dict] = {}
-        pattern = re.compile(
-            r"create\s+table\s+(?:if\s+not\s+exists\s+)?([`\"\[\]\w.]+)\s*\((.*?)\)\s*;",
-            re.IGNORECASE | re.DOTALL,
-        )
-        for m in pattern.finditer(sql):
-            raw_name = m.group(1).strip().strip('`"[]')
-            body = m.group(2)
-            if "." in raw_name:
-                ds_id, tbl = raw_name.split(".", 1)
-            else:
-                ds_id, tbl = default_ds, raw_name
-            columns = []
-            for col_line in self._split_columns(body):
-                col_line = col_line.strip()
-                if not col_line or re.match(r"(?i)(primary|foreign|constraint|unique|key|check)\b", col_line):
-                    continue
-                parts = col_line.split(None, 1)
-                if not parts:
-                    continue
-                col_name = parts[0].strip('`"[]')
-                col_type = (parts[1].split(",")[0].strip() if len(parts) > 1 else "").split()[0] if len(parts) > 1 else ""
-                columns.append({"name": col_name, "type": col_type.upper(), "mode": ""})
+        pos = 0
+        while True:
+            m = _CREATE_TABLE_RE.search(sql, pos)
+            if not m:
+                break
+            body, end = _paren_body(sql, m.end() - 1)
+            # Skip table options (`ENGINE=InnoDB ...`) up to the statement's ";".
+            semi = sql.find(";", end)
+            pos = len(sql) if semi == -1 else semi + 1
+            ds_id, tbl = _table_name(m.group(1), default_ds)
+            columns = [c for c in map(_column, self._split_columns(body)) if c]
             ds = datasets.setdefault(ds_id, {"id": ds_id, "tables": []})
             ds["tables"].append({"name": tbl, "columns": columns})
         if not datasets:
@@ -214,3 +204,54 @@ class SchemaSource(Source):
         if cur:
             out.append("".join(cur))
         return out
+
+
+# --- SQL DDL helpers ---------------------------------------------------------
+
+_SQL_COMMENT_RE = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
+_CREATE_TABLE_RE = re.compile(
+    r"create\s+table\s+(?:if\s+not\s+exists\s+)?([^\s(]+(?:\s*\.\s*[^\s(]+)*)\s*\(",
+    re.IGNORECASE)
+_CONSTRAINT_RE = re.compile(r"(?i)(primary|foreign|constraint|unique|key|check|index)\b")
+_COLUMN_RE = re.compile(r'^(`[^`]+`|"[^"]+"|\[[^\]]+\]|\S+)\s*(.*)$', re.DOTALL)
+_TYPE_RE = re.compile(r"([A-Za-z_]\w*)\s*(\([^)]*\))?")
+
+
+def _unquote_ident(name: str) -> str:
+    return name.strip().strip('`"[]')
+
+
+def _paren_body(text: str, open_idx: int):
+    """(inner text, index after the matching ")") for the "(" at open_idx."""
+    depth, quote = 0, None
+    for i in range(open_idx, len(text)):
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch == "'":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1:i], i + 1
+    return text[open_idx + 1:], len(text)
+
+
+def _table_name(raw: str, default_ds: str):
+    parts = [_unquote_ident(p) for p in raw.split(".") if p.strip()]
+    return (parts[-2], parts[-1]) if len(parts) >= 2 else (default_ds, parts[0])
+
+
+def _column(line: str):
+    line = line.strip()
+    if not line or _CONSTRAINT_RE.match(line):
+        return None
+    m = _COLUMN_RE.match(line)
+    if not m:
+        return None
+    t = _TYPE_RE.match(m.group(2).strip())
+    col_type = (t.group(1) + (t.group(2) or "")) if t else ""
+    return {"name": _unquote_ident(m.group(1)), "type": col_type.upper(), "mode": ""}

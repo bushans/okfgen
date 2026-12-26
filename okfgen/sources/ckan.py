@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 from typing import Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from ..model import (Bundle, Concept, LogEntry, make_source, slugify, unique_paths,
@@ -44,7 +44,7 @@ class CkanSource(Source):
     # --- API helpers --------------------------------------------------------
 
     def _api(self, action: str, **params) -> dict:
-        query = "&".join(f"{k}={v}" for k, v in params.items())
+        query = urlencode(params)
         url = f"{self._base}/api/3/action/{action}?{query}"
         req = Request(url, headers={"User-Agent": _UA})
         try:

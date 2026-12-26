@@ -42,7 +42,7 @@ class _Site(WebDocsSource):
 
     def _fetch(self, url):
         if url in self.pages:
-            return self.pages[url]
+            return self.pages[url], url
         raise SourceError(f"404 for {url}")
 
 

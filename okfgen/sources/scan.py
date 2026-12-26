@@ -164,6 +164,50 @@ def _extract_defs(text: str, lang: str, max_defs: int = 40) -> List[Tuple[str, s
 
 # --- dependency manifest parsing --------------------------------------------
 
+# --- pyproject.toml -----------------------------------------------------------
+# A small line-based reader (tomllib is 3.11+ and this must also run on 3.9)
+# that keeps only declared dependencies: PEP 621 `[project] dependencies`, the
+# `[project.optional-dependencies]` arrays, and Poetry dependency tables.
+
+_TOML_SECTION_RE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+_TOML_KEY_RE = re.compile(r"^\s*([A-Za-z0-9_.\-\"']+)\s*=\s*(.*)$")
+_REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._\-]*)")
+_TOML_STRING_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'')
+
+
+def _is_poetry_deps(section: str) -> bool:
+    return (section in ("tool.poetry.dependencies", "tool.poetry.dev-dependencies")
+            or (section.startswith("tool.poetry.group.") and section.endswith(".dependencies")))
+
+
+def _pyproject_dependencies(text: str) -> List[str]:
+    names: List[str] = []
+    lines = text.splitlines()
+    section, i = "", 0
+    while i < len(lines):
+        header = _TOML_SECTION_RE.match(lines[i])
+        kv = None if header else _TOML_KEY_RE.match(lines[i])
+        if header:
+            section = header.group(1).strip()
+        elif kv and _is_poetry_deps(section):
+            key = kv.group(1).strip("\"'")
+            if key.lower() != "python":
+                names.append(key)
+        elif kv and kv.group(2).lstrip().startswith("[") and (
+                (section == "project" and kv.group(1) == "dependencies")
+                or section == "project.optional-dependencies"):
+            array = kv.group(2)
+            while array.count("[") > array.count("]") and i + 1 < len(lines):
+                i += 1
+                array += "\n" + lines[i]
+            for double, single in _TOML_STRING_RE.findall(array):
+                m = _REQ_NAME_RE.match(double or single)
+                if m:
+                    names.append(m.group(1))
+        i += 1
+    return list(dict.fromkeys(names))
+
+
 def _parse_dependencies(root: Path) -> List[Tuple[str, List[str]]]:
     """Return list of (manifest_name, [dependency strings])."""
     found: List[Tuple[str, List[str]]] = []
@@ -173,12 +217,16 @@ def _parse_dependencies(root: Path) -> List[Tuple[str, List[str]]]:
         text = _read_text(pkg) or "{}"
         try:
             data = json.loads(text)
-            deps = list((data.get("dependencies") or {}).keys())
-            deps += list((data.get("devDependencies") or {}).keys())
-            if deps:
-                found.append(("package.json (npm)", sorted(set(deps))))
         except json.JSONDecodeError:
-            pass
+            data = None
+        deps = []
+        if isinstance(data, dict):  # a package.json can be any JSON value
+            for field in ("dependencies", "devDependencies"):
+                section = data.get(field)
+                if isinstance(section, dict):
+                    deps += list(section.keys())
+        if deps:
+            found.append(("package.json (npm)", sorted(set(deps))))
 
     req = root / "requirements.txt"
     if _is_regular_file(req):
@@ -194,11 +242,7 @@ def _parse_dependencies(root: Path) -> List[Tuple[str, List[str]]]:
 
     pyproject = root / "pyproject.toml"
     if _is_regular_file(pyproject):
-        text = _read_text(pyproject) or ""
-        # Deliberately shallow TOML read to avoid a tomllib dependency on 3.9/3.10.
-        deps = re.findall(r'["\']([A-Za-z0-9_.\-]+)\s*(?:[<>=!~;\[].*)?["\']', text)
-        # Filter obvious noise by only keeping names that look like packages.
-        deps = [d for d in dict.fromkeys(deps) if re.match(r"^[A-Za-z][A-Za-z0-9_.\-]+$", d)]
+        deps = _pyproject_dependencies(_read_text(pyproject) or "")
         if deps:
             found.append(("pyproject.toml", deps[:60]))
 

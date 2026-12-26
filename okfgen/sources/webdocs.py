@@ -81,7 +81,8 @@ class WebDocsSource(Source):
             return False
         return True
 
-    def _fetch(self, url: str) -> Optional[str]:
+    def _fetch(self, url: str) -> Optional[Tuple[str, str]]:
+        """(html, final URL after redirects), or None for non-HTML content."""
         req = Request(url, headers={"User-Agent": _USER_AGENT})
         try:
             with urlopen(req, timeout=self.options.get("timeout", 30)) as resp:
@@ -90,7 +91,8 @@ class WebDocsSource(Source):
                     return None
                 charset = resp.headers.get_content_charset() or "utf-8"
                 data = resp.read(2_000_000)
-            return data.decode(charset, errors="replace")
+                final_url = resp.geturl() or url
+            return data.decode(charset, errors="replace"), final_url
         except Exception as exc:  # network errors, timeouts, 4xx/5xx
             raise SourceError(f"Failed to fetch {redact_url(url)}: {exc}") from exc
 
@@ -114,13 +116,21 @@ class WebDocsSource(Source):
                 continue
             seen.add(url)
             try:
-                html = self._fetch(url)
+                fetched = self._fetch(url)
             except SourceError:
                 if pages == 0:
                     raise  # the seed itself failed — surface it
                 continue
-            if html is None:
+            if fetched is None:
                 continue
+            html, final_url = fetched
+            if urlparse(final_url).netloc != host:
+                continue  # redirected off-site: not part of these docs
+            if final_url != url:
+                if final_url in seen:
+                    continue
+                seen.add(final_url)
+            url = final_url  # relative links and `resource` use the real location
 
             ext = _Extractor()
             try:
@@ -163,8 +173,11 @@ class WebDocsSource(Source):
         for raw in links:
             if raw.startswith(("mailto:", "javascript:", "#", "tel:")):
                 continue
-            absolute = urldefrag(urljoin(base, raw)).url
-            p = urlparse(absolute)
+            try:
+                absolute = urldefrag(urljoin(base, raw)).url
+                p = urlparse(absolute)
+            except ValueError:  # e.g. an unterminated IPv6 literal "http://["
+                continue
             if p.scheme not in ("http", "https"):
                 continue
             if p.netloc != host:

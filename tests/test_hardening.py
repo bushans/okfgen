@@ -503,7 +503,7 @@ def test_webdocs_stores_masked_urls_but_fetches_the_original():
     class _W(WebDocsSource):
         def _fetch(self, url):
             seen.append(url)
-            return "<title>Docs</title><p>Hi.</p>"
+            return "<title>Docs</title><p>Hi.</p>", url
 
     bundle = _W("https://docs.example.com/?token=abcd1234").build()
     assert seen == ["https://docs.example.com/?token=abcd1234"]
