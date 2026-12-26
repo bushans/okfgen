@@ -10,7 +10,7 @@ sources:
     title: dashboards.md
     last_modified: "2026-07-01T06:09:14Z"
 generated:
-  by: okfgen/0.1.4
+  by: okfgen/0.1.5
   at: "2026-07-01T00:00:00+00:00"
 ---
 

@@ -12,8 +12,8 @@ sources:
     title: toronto-beaches-water-quality - 2952.zip
     last_modified: "2026-09-24T21:07:36.801538Z"
 generated:
-  by: okfgen/0.1.4
-  at: "2026-12-26T03:59:55+00:00"
+  by: okfgen/0.1.5
+  at: "2026-12-26T04:53:22+00:00"
 format: SHP
 ---
 

@@ -15,8 +15,8 @@ sources:
     author: City of Toronto
     last_modified: "2026-10-29T14:38:05.795791Z"
 generated:
-  by: okfgen/0.1.4
-  at: "2026-12-26T03:59:55+00:00"
+  by: okfgen/0.1.5
+  at: "2026-12-26T04:53:22+00:00"
 ---
 
 The Beach Water Sampling Program for the City of Toronto is a co-operative effort between Toronto Public Health, Toronto Water, the Marine Police Unit, Parks and Recreation Department. It is implemented in accordance with the requirements of the Ministry of Health Beach Management Protocol (January 01, 1998) in order to reduce the incidence of water-borne illness in the population.
