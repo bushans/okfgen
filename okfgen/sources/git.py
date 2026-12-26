@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 from ..model import Bundle
 from .base import Source, SourceError, redact_url, scrub_secrets
@@ -74,6 +75,8 @@ class GitSource(Source):
                 title=name,
                 source_label=safe_url,
                 resource_base=self._web_resource_base(safe_url),
+                last_modified=self._head_commit_date(clone_dir),
+                use_mtime=False,  # file mtimes in a fresh clone are just "now"
             )
             return bundle
         except subprocess.TimeoutExpired:
@@ -82,6 +85,16 @@ class GitSource(Source):
             raise SourceError(f"git clone timed out for {redact_url(url)}") from None
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def _head_commit_date(self, clone_dir: Path) -> Optional[str]:
+        """Committer date of the cloned HEAD (ISO 8601 with offset). A shallow
+        clone has no per-file history, so this is the honest recency signal."""
+        try:
+            proc = subprocess.run(["git", "-C", str(clone_dir), "log", "-1", "--format=%cI"],
+                                  capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return (proc.stdout or "").strip() or None if proc.returncode == 0 else None
 
     def _web_resource_base(self, url: str) -> str:
         """Best-effort https browse URL for building `resource` links."""

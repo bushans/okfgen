@@ -74,7 +74,7 @@ def test_web_resource_base_strips_credentials():
 
 def _fake_clone(returncode=0, stderr=""):
     def run(cmd, **kwargs):
-        if returncode == 0:
+        if returncode == 0 and "clone" in cmd:  # the adapter also runs `git log`
             _write(Path(cmd[-1]) / "README.md", "# Repo\n\nHello.\n")
         return subprocess.CompletedProcess(cmd, returncode, stdout="", stderr=stderr)
     return run

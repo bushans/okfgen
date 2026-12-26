@@ -9,10 +9,17 @@ to deterministic behavior. Nothing here runs during normal (default) operation.
 from __future__ import annotations
 
 import os
+import warnings
 from typing import List, Optional
 
 # Latest capable model per the current Anthropic lineup.
 _DEFAULT_MODEL = os.environ.get("OKFGEN_LLM_MODEL", "claude-opus-4-8")
+
+
+def _warn(reason: str) -> None:
+    """Make a skipped --llm step visible on stderr; output stays deterministic."""
+    warnings.warn(f"okfgen --llm: {reason}; continuing without the LLM.",
+                  UserWarning, stacklevel=3)
 
 
 def _client():
@@ -20,11 +27,14 @@ def _client():
         return None
     try:
         import anthropic  # type: ignore
-    except Exception:
+    except ImportError:
+        _warn("ANTHROPIC_API_KEY is set but the `anthropic` package is not installed "
+              "(pip install anthropic)")
         return None
     try:
         return anthropic.Anthropic()
-    except Exception:
+    except Exception as exc:  # SDK construction errors are not a stable type set
+        _warn(f"could not create the Anthropic client ({type(exc).__name__}: {exc})")
         return None
 
 
@@ -40,7 +50,8 @@ def _complete(system: str, user: str, max_tokens: int = 1024) -> Optional[str]:
             messages=[{"role": "user", "content": user}],
         )
         return "".join(getattr(b, "text", "") for b in msg.content).strip()
-    except Exception:
+    except Exception as exc:  # network, auth, rate-limit, bad model, ...
+        _warn(f"LLM request failed ({type(exc).__name__}: {exc})")
         return None
 
 

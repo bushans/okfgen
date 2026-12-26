@@ -16,6 +16,8 @@ from typing import Optional
 from .consumer import LoadedBundle, load_bundle
 
 _HTTP_URL = re.compile(r"^https?://", re.IGNORECASE)
+# Text unique to okfgen's viewer; lets --overwrite recognize a stale graph.html.
+VIEWER_MARKER = "drag to pan · scroll to zoom · click a node"
 
 
 def build_graph_data(bundle: LoadedBundle) -> dict:
@@ -54,7 +56,8 @@ def render_html(bundle: LoadedBundle, title: Optional[str] = None) -> str:
     data = build_graph_data(bundle)
     title = title or f"OKF Bundle — {bundle.directory.name}"
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-    return _TEMPLATE.replace("__TITLE__", _escape(title)).replace("__DATA__", payload)
+    return (_TEMPLATE.replace("__TITLE__", _escape(title)).replace("__HINT__", VIEWER_MARKER)
+            .replace("__DATA__", payload))
 
 
 def visualize(bundle_dir: str, out_path: str, title: Optional[str] = None) -> str:
@@ -119,7 +122,7 @@ _TEMPLATE = r"""<!DOCTYPE html>
   </div>
   <div id="main">
     <canvas id="cv"></canvas>
-    <div id="hint">drag to pan · scroll to zoom · click a node</div>
+    <div id="hint">__HINT__</div>
     <div id="empty">No concepts match your search.</div>
   </div>
 </div>

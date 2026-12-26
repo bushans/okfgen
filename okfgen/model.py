@@ -221,6 +221,35 @@ def render_log(bundle: Bundle) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
+def _generated_by_okfgen(path: Path) -> bool:
+    """True when a concept file's frontmatter says okfgen produced it."""
+    try:
+        raw, _ = yamlfm.split_frontmatter(path.read_text(encoding="utf-8", errors="replace"))
+        fm = yamlfm.parse(raw) if raw else {}
+    except (OSError, yamlfm.FrontmatterError):
+        return False
+    generated = fm.get("generated")
+    return isinstance(generated, dict) and str(generated.get("by", "")).startswith("okfgen/")
+
+
+def _remove_stale_output(out_dir: Path, keep: Set[str]) -> None:
+    """Before an --overwrite, delete what an earlier okfgen run generated that
+    this bundle won't rewrite, so consumers don't serve removed concepts.
+    Anything okfgen didn't create (no `generated.by: okfgen/...`) is kept."""
+    from .visualize import VIEWER_MARKER  # lazy: visualize imports this module
+    for path in sorted(out_dir.rglob("*.md")):
+        rel = path.relative_to(out_dir).as_posix()
+        if rel not in keep and path.name not in RESERVED_FILENAMES and _generated_by_okfgen(path):
+            path.unlink()
+    viewer = out_dir / "graph.html"
+    if viewer.is_file() and VIEWER_MARKER in viewer.read_text(encoding="utf-8", errors="replace"):
+        viewer.unlink()
+    for folder in sorted((p for p in out_dir.rglob("*") if p.is_dir()),
+                         key=lambda p: len(p.parts), reverse=True):
+        if not any(folder.iterdir()):
+            folder.rmdir()
+
+
 def write_bundle(bundle: Bundle, out_dir: Path, overwrite: bool = False) -> Dict[str, int]:
     """Write the bundle to disk. Returns simple stats."""
     out_dir = Path(out_dir)
@@ -228,6 +257,8 @@ def write_bundle(bundle: Bundle, out_dir: Path, overwrite: bool = False) -> Dict
         raise FileExistsError(
             f"Output directory {out_dir} is not empty. Use --overwrite to replace it."
         )
+    if overwrite and out_dir.is_dir():
+        _remove_stale_output(out_dir, keep={c.path for c in bundle.concepts})
     out_dir.mkdir(parents=True, exist_ok=True)
 
     written = 0

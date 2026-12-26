@@ -26,6 +26,9 @@ IGNORE_FILE_SUFFIXES = {
     ".o", ".so", ".dll", ".dylib", ".exe", ".bin", ".png", ".jpg", ".jpeg",
     ".gif", ".ico", ".pdf", ".zip", ".gz", ".tar", ".woff", ".woff2", ".ttf",
 }
+# Matched against the whole file name so multi-part endings like `.min.js`
+# work (Path.suffix would only see `.js`).
+_IGNORED_ENDINGS = tuple(sorted(IGNORE_FILE_SUFFIXES))
 
 # Map extensions to human language names, used for the tech summary.
 LANG_BY_EXT = {
@@ -271,6 +274,8 @@ def scan_directory(
     source_label: str,
     resource_base: str = "",
     max_code_files_per_dir: int = 200,
+    last_modified: Optional[str] = None,
+    use_mtime: bool = True,
 ) -> Bundle:
     """Scan a directory tree into an OKF bundle."""
     root = Path(root)
@@ -359,14 +364,15 @@ def scan_directory(
             description=f"Documentation file `{rel}`.",
             resource=doc_resource,
             tags=["documentation"],
-            sources=[make_source(doc_resource, title=rel, last_modified=_mtime_iso(f))],
+            sources=[make_source(doc_resource, title=rel,
+                                 last_modified=_mtime_iso(f) if use_mtime else last_modified)],
             body=text.strip(),
         ))
 
     # --- Per-directory code concepts ---------------------------------------
     by_dir: Dict[str, List[Path]] = {}
     for f in files:
-        if f.suffix.lower() in IGNORE_FILE_SUFFIXES:
+        if f.name.lower().endswith(_IGNORED_ENDINGS):
             continue
         if f.suffix.lower() not in LANG_BY_EXT:
             continue
@@ -399,7 +405,8 @@ def scan_directory(
         path = bundle.unique_path("modules", slug)
         primary_langs = sorted({LANG_BY_EXT[cf.suffix.lower()] for cf in code_files})
         dir_resource = (resource_base.rstrip("/") + "/" + directory) if resource_base and directory != "." else directory
-        latest = max((_mtime_iso(cf) for cf in code_files), default=None)
+        latest = (max((_mtime_iso(cf) for cf in code_files), default=None)
+                  if use_mtime else last_modified)
         bundle.add(Concept(
             path=path,
             type="Code Module",
