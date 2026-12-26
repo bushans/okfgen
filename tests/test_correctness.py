@@ -280,3 +280,15 @@ def test_sql_columns_named_key_or_index_with_any_type_are_kept():
 def test_sql_literal_backslash_before_closing_quote():
     sql = "CREATE TABLE a (p varchar(5) DEFAULT '\\', q int); CREATE TABLE b (z int);"
     assert _sql_columns(sql) == {"a": ["p", "q"], "b": ["z"]}
+
+
+@pytest.mark.parametrize("sql, expected", [
+    ("CREATE TABLE a (p varchar(5) DEFAULT '\\', q int); CREATE TABLE b (z int DEFAULT '0');",
+     {"a": ["p", "q"], "b": ["z"]}),
+    ("CREATE TABLE a (p text DEFAULT 'C:\\', r text DEFAULT 'D:\\', q int);",
+     {"a": ["p", "r", "q"]}),
+    ("CREATE TABLE a (p text DEFAULT 'say \\'a\\', b', q int DEFAULT 'x');",
+     {"a": ["p", "q"]}),
+])
+def test_sql_backslash_convention_is_detected_per_file(sql, expected):
+    assert _sql_columns(sql) == expected

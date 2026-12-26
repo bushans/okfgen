@@ -168,33 +168,42 @@ class SchemaSource(Source):
     # --- minimal SQL DDL parsing -------------------------------------------
 
     def _parse_sql(self, sql: str, default_ds: str) -> Dict:
-        """Parse `CREATE TABLE name (col type, ...) [table options];` statements."""
-        sql = _strip_sql_comments(sql)
+        """Parse `CREATE TABLE name (col type, ...) [table options];` statements.
+
+        A valid file uses one quoting convention: MySQL backslash escapes
+        (`'it\\'s'`) or literal backslashes (`'C:\\'`, standard SQL). Misreading
+        it only ever loses columns, so parse both ways and keep the richer one."""
+        results = [self._parse_sql_with(sql, default_ds, escapes) for escapes in (True, False)]
+        datasets = max(results, key=_column_count)  # ties keep the MySQL reading
+        if not datasets:
+            raise SourceError("No CREATE TABLE statements found in SQL file.")
+        return {"project": default_ds, "title": f"Database: {default_ds}",
+                "datasets": list(datasets.values())}
+
+    def _parse_sql_with(self, sql: str, default_ds: str, escapes: bool) -> Dict[str, Dict]:
+        sql = _strip_sql_comments(sql, escapes)
         datasets: Dict[str, Dict] = {}
         pos = 0
         while True:
             m = _CREATE_TABLE_RE.search(sql, pos)
             if not m:
                 break
-            body, pos = _paren_body(sql, m.end() - 1)
+            body, pos = _paren_body(sql, m.end() - 1, escapes)
             # Continue right after the body: table options (`ENGINE=...`), `;`
             # or a `GO` batch separator are simply skipped by the next search.
             ds_id, tbl = _table_name(m.group(1), default_ds)
-            columns = [c for c in map(_column, self._split_columns(body)) if c]
+            columns = [c for c in map(_column, self._split_columns(body, escapes)) if c]
             ds = datasets.setdefault(ds_id, {"id": ds_id, "tables": []})
             ds["tables"].append({"name": tbl, "columns": columns})
-        if not datasets:
-            raise SourceError("No CREATE TABLE statements found in SQL file.")
-        return {"project": default_ds, "title": f"Database: {default_ds}",
-                "datasets": list(datasets.values())}
+        return datasets
 
-    def _split_columns(self, body: str) -> List[str]:
+    def _split_columns(self, body: str, escapes: bool = True) -> List[str]:
         """Split a column list on top-level commas (outside quotes and parens)."""
         out, depth, start, i = [], 0, 0, 0
         while i < len(body):
             ch = body[i]
             if ch in _QUOTES:
-                i = _scan_quoted(body, i)
+                i = _scan_quoted(body, i, escapes)
                 continue
             if ch == "(":
                 depth += 1
@@ -231,14 +240,15 @@ def _unquote_ident(name: str) -> str:
     return name.strip().strip('`"[]')
 
 
-def _scan_quoted(text: str, i: int) -> int:
+def _column_count(datasets: Dict[str, Dict]) -> int:
+    return sum(len(t["columns"]) + 1 for d in datasets.values() for t in d["tables"])
+
+
+def _scan_quoted(text: str, i: int, escapes: bool = True) -> int:
     """Index just past the quoted string or identifier that starts at text[i];
-    handles doubled quotes (`'it''s'`) and MySQL backslash escapes. If treating
-    backslashes as escapes never closes the string, the dialect uses literal
-    backslashes (`DEFAULT '\\'`), so scan again without escapes."""
-    end = _scan_quoted_once(text, i, backslash_escapes=text[i] != "`")
-    if end is None and text[i] != "`":
-        end = _scan_quoted_once(text, i, backslash_escapes=False)
+    handles doubled quotes (`'it''s'`) and, when `escapes`, MySQL backslash
+    escapes. An unterminated string runs to the end of the text."""
+    end = _scan_quoted_once(text, i, backslash_escapes=escapes and text[i] != "`")
     return len(text) if end is None else end
 
 
@@ -258,13 +268,13 @@ def _scan_quoted_once(text: str, i: int, backslash_escapes: bool) -> Optional[in
     return None
 
 
-def _strip_sql_comments(sql: str) -> str:
+def _strip_sql_comments(sql: str, escapes: bool = True) -> str:
     """Remove `-- ...` and `/* ... */` comments, leaving quoted text intact
     (so `DEFAULT '--'` is a value, not a comment)."""
     out, i = [], 0
     while i < len(sql):
         if sql[i] in _QUOTES:
-            j = _scan_quoted(sql, i)
+            j = _scan_quoted(sql, i, escapes)
             out.append(sql[i:j])
             i = j
         elif sql.startswith("--", i):
@@ -280,14 +290,14 @@ def _strip_sql_comments(sql: str) -> str:
     return "".join(out)
 
 
-def _paren_body(text: str, open_idx: int):
+def _paren_body(text: str, open_idx: int, escapes: bool = True):
     """(inner text, index after the matching ")") for the "(" at open_idx,
     ignoring parentheses inside quotes."""
     depth, i = 0, open_idx
     while i < len(text):
         ch = text[i]
         if ch in _QUOTES:
-            i = _scan_quoted(text, i)
+            i = _scan_quoted(text, i, escapes)
             continue
         if ch == "(":
             depth += 1
