@@ -8,6 +8,7 @@ and a dependency inventory from a directory tree. No LLM, no invented
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -268,6 +269,26 @@ def _parse_dependencies(root: Path) -> List[Tuple[str, List[str]]]:
     return found
 
 
+@dataclass(frozen=True)
+class _ScanContext:
+    """Settings shared by the per-concept builders of one scan."""
+    root: Path
+    title: str
+    source_label: str
+    resource_base: str
+    last_modified: Optional[str]
+    use_mtime: bool
+
+    def resource(self, rel: str) -> str:
+        return (self.resource_base.rstrip("/") + "/" + rel) if self.resource_base else rel
+
+    def modified(self, paths: List[Path]) -> Optional[str]:
+        """Recency signal: newest file mtime, or the fixed date (git commit)."""
+        if not self.use_mtime:
+            return self.last_modified
+        return max((_mtime_iso(p) for p in paths), default=None)
+
+
 def scan_directory(
     root: Path,
     title: str,
@@ -278,145 +299,17 @@ def scan_directory(
     use_mtime: bool = True,
 ) -> Bundle:
     """Scan a directory tree into an OKF bundle."""
-    root = Path(root)
+    ctx = _ScanContext(Path(root), title, source_label, resource_base, last_modified, use_mtime)
     bundle = Bundle(title=title, source=source_label)
+    files = list(_iter_files(ctx.root))
+    readme = _find_readme(ctx.root)
 
-    files = list(_iter_files(root))
-
-    # --- Project overview concept from the README ---------------------------
-    readme = _find_readme(root)
-    overview_desc = f"Overview of {title}."
-    overview_body_parts: List[str] = []
-    if readme is not None:
-        rd = _read_text(readme) or ""
-        heading = _first_heading(rd)
-        if heading:
-            overview_desc = heading[:200]
-        overview_body_parts.append(rd.strip())
-    else:
-        overview_body_parts.append(f"No README was found in `{title}`.")
-
-    # Language / file-type summary.
-    lang_counts: Dict[str, int] = {}
-    ext_counts: Dict[str, int] = {}
-    for f in files:
-        ext = f.suffix.lower()
-        ext_counts[ext] = ext_counts.get(ext, 0) + 1
-        lang = LANG_BY_EXT.get(ext)
-        if lang:
-            lang_counts[lang] = lang_counts.get(lang, 0) + 1
-
-    tech_lines = ["", "# Schema", "", f"- **Files scanned:** {len(files)}"]
-    if lang_counts:
-        langs = ", ".join(
-            f"{lang} ({n})" for lang, n in sorted(lang_counts.items(), key=lambda kv: -kv[1])
-        )
-        tech_lines.append(f"- **Languages:** {langs}")
-    top_dirs = sorted({f.relative_to(root).parts[0] for f in files if len(f.relative_to(root).parts) > 1})
-    if top_dirs:
-        tech_lines.append(f"- **Top-level directories:** {', '.join(top_dirs)}")
-
-    bundle.add(Concept(
-        path="overview.md",
-        type="Project",
-        title=title,
-        description=overview_desc,
-        resource=resource_base or source_label,
-        tags=sorted(lang_counts.keys()) or ["project"],
-        body="\n".join(overview_body_parts + tech_lines).strip(),
-    ))
-
-    # --- Dependency inventory ----------------------------------------------
-    deps = _parse_dependencies(root)
+    bundle.add(_overview_concept(ctx, files, readme))
+    deps = _dependencies_concept(ctx)
     if deps:
-        lines = []
-        for manifest, items in deps:
-            lines.append(f"## {manifest}")
-            lines.append("")
-            for d in items:
-                lines.append(f"- `{d}`")
-            lines.append("")
-        bundle.add(Concept(
-            path="dependencies.md",
-            type="Dependencies",
-            title=f"{title} — Dependencies",
-            description="Declared third-party dependencies parsed from manifest files.",
-            tags=["dependencies"],
-            body="# Schema\n\n" + "\n".join(lines).strip(),
-        ))
-
-    # --- Documentation concepts (markdown/rst files, excluding the README) --
-    for f in files:
-        if f.suffix.lower() not in DOC_SUFFIXES:
-            continue
-        if readme is not None and f == readme:
-            continue
-        rel = f.relative_to(root).as_posix()
-        text = _read_text(f) or ""
-        heading = _first_heading(text) or f.stem.replace("-", " ").replace("_", " ").title()
-        slug = slugify(f.stem)
-        path = bundle.unique_path("docs", slug)
-        doc_resource = (resource_base.rstrip("/") + "/" + rel) if resource_base else rel
-        bundle.add(Concept(
-            path=path,
-            type="Document",
-            title=heading,
-            description=f"Documentation file `{rel}`.",
-            resource=doc_resource,
-            tags=["documentation"],
-            sources=[make_source(doc_resource, title=rel,
-                                 last_modified=_mtime_iso(f) if use_mtime else last_modified)],
-            body=text.strip(),
-        ))
-
-    # --- Per-directory code concepts ---------------------------------------
-    by_dir: Dict[str, List[Path]] = {}
-    for f in files:
-        if f.name.lower().endswith(_IGNORED_ENDINGS):
-            continue
-        if f.suffix.lower() not in LANG_BY_EXT:
-            continue
-        rel = f.relative_to(root)
-        parent = rel.parent.as_posix()
-        parent = "." if parent == "" else parent
-        by_dir.setdefault(parent, []).append(f)
-
-    for directory in sorted(by_dir):
-        code_files = sorted(by_dir[directory])[:max_code_files_per_dir]
-        if not code_files:
-            continue
-        dir_label = directory if directory != "." else "(root)"
-        lines = ["# Schema", ""]
-        for cf in code_files:
-            rel = cf.relative_to(root).as_posix()
-            lang = LANG_BY_EXT.get(cf.suffix.lower(), "")
-            text = _read_text(cf) or ""
-            defs = _extract_defs(text, lang)
-            lines.append(f"### `{rel}`")
-            if defs:
-                for name, kind in defs:
-                    lines.append(f"- {kind} `{name}`")
-            else:
-                nlines = text.count("\n") + 1
-                lines.append(f"- {lang} source ({nlines} lines)")
-            lines.append("")
-
-        slug = slugify(directory.replace("/", "-")) if directory != "." else "root"
-        path = bundle.unique_path("modules", slug)
-        primary_langs = sorted({LANG_BY_EXT[cf.suffix.lower()] for cf in code_files})
-        dir_resource = (resource_base.rstrip("/") + "/" + directory) if resource_base and directory != "." else directory
-        latest = (max((_mtime_iso(cf) for cf in code_files), default=None)
-                  if use_mtime else last_modified)
-        bundle.add(Concept(
-            path=path,
-            type="Code Module",
-            title=f"{dir_label}",
-            description=f"Source directory `{dir_label}` — {len(code_files)} file(s).",
-            resource=dir_resource,
-            tags=["code"] + primary_langs,
-            sources=[make_source(dir_resource, title=dir_label, last_modified=latest)],
-            body="\n".join(lines).strip(),
-        ))
+        bundle.add(deps)
+    _add_doc_concepts(ctx, bundle, files, readme)
+    _add_module_concepts(ctx, bundle, files, max_code_files_per_dir)
 
     bundle.log_entries.append(LogEntry(
         date=utcnow_iso()[:10],
@@ -424,3 +317,114 @@ def scan_directory(
         text=f"Bundle synthesized from {source_label} by okfgen ({len(bundle.concepts)} concepts).",
     ))
     return bundle
+
+
+def _overview_concept(ctx: _ScanContext, files: List[Path], readme: Optional[Path]) -> Concept:
+    """The `Project` concept: README text plus a language/layout summary."""
+    description = f"Overview of {ctx.title}."
+    body = [f"No README was found in `{ctx.title}`."]
+    if readme is not None:
+        text = _read_text(readme) or ""
+        heading = _first_heading(text)
+        if heading:
+            description = heading[:200]
+        body = [text.strip()]
+
+    lang_counts: Dict[str, int] = {}
+    for f in files:
+        lang = LANG_BY_EXT.get(f.suffix.lower())
+        if lang:
+            lang_counts[lang] = lang_counts.get(lang, 0) + 1
+    body += ["", "# Schema", "", f"- **Files scanned:** {len(files)}"]
+    if lang_counts:
+        langs = ", ".join(f"{lang} ({n})" for lang, n in
+                          sorted(lang_counts.items(), key=lambda kv: -kv[1]))
+        body.append(f"- **Languages:** {langs}")
+    top_dirs = sorted({f.relative_to(ctx.root).parts[0] for f in files
+                       if len(f.relative_to(ctx.root).parts) > 1})
+    if top_dirs:
+        body.append(f"- **Top-level directories:** {', '.join(top_dirs)}")
+
+    return Concept(
+        path="overview.md", type="Project", title=ctx.title, description=description,
+        resource=ctx.resource_base or ctx.source_label,
+        tags=sorted(lang_counts.keys()) or ["project"],
+        body="\n".join(body).strip(),
+    )
+
+
+def _dependencies_concept(ctx: _ScanContext) -> Optional[Concept]:
+    """Declared dependencies from the manifests at the root, if any."""
+    deps = _parse_dependencies(ctx.root)
+    if not deps:
+        return None
+    lines: List[str] = []
+    for manifest, items in deps:
+        lines += [f"## {manifest}", ""] + [f"- `{d}`" for d in items] + [""]
+    return Concept(
+        path="dependencies.md", type="Dependencies", title=f"{ctx.title} — Dependencies",
+        description="Declared third-party dependencies parsed from manifest files.",
+        tags=["dependencies"], body="# Schema\n\n" + "\n".join(lines).strip(),
+    )
+
+
+def _add_doc_concepts(ctx: _ScanContext, bundle: Bundle, files: List[Path],
+                      readme: Optional[Path]) -> None:
+    """One `Document` concept per markdown/rst file (the README is the overview)."""
+    for f in files:
+        if f.suffix.lower() not in DOC_SUFFIXES or (readme is not None and f == readme):
+            continue
+        rel = f.relative_to(ctx.root).as_posix()
+        text = _read_text(f) or ""
+        heading = _first_heading(text) or f.stem.replace("-", " ").replace("_", " ").title()
+        resource = ctx.resource(rel)
+        bundle.add(Concept(
+            path=bundle.unique_path("docs", slugify(f.stem)), type="Document", title=heading,
+            description=f"Documentation file `{rel}`.", resource=resource,
+            tags=["documentation"],
+            sources=[make_source(resource, title=rel, last_modified=ctx.modified([f]))],
+            body=text.strip(),
+        ))
+
+
+def _add_module_concepts(ctx: _ScanContext, bundle: Bundle, files: List[Path],
+                         max_files: int) -> None:
+    """One `Code Module` concept per directory that holds source files."""
+    by_dir: Dict[str, List[Path]] = {}
+    for f in files:
+        if f.name.lower().endswith(_IGNORED_ENDINGS) or f.suffix.lower() not in LANG_BY_EXT:
+            continue
+        parent = f.relative_to(ctx.root).parent.as_posix()
+        by_dir.setdefault(parent or ".", []).append(f)
+
+    for directory in sorted(by_dir):
+        code_files = sorted(by_dir[directory])[:max_files]
+        if not code_files:
+            continue
+        label = directory if directory != "." else "(root)"
+        slug = slugify(directory.replace("/", "-")) if directory != "." else "root"
+        resource = ctx.resource(directory) if directory != "." else directory
+        bundle.add(Concept(
+            path=bundle.unique_path("modules", slug), type="Code Module", title=label,
+            description=f"Source directory `{label}` — {len(code_files)} file(s).",
+            resource=resource,
+            tags=["code"] + sorted({LANG_BY_EXT[cf.suffix.lower()] for cf in code_files}),
+            sources=[make_source(resource, title=label, last_modified=ctx.modified(code_files))],
+            body=_module_body(ctx.root, code_files),
+        ))
+
+
+def _module_body(root: Path, code_files: List[Path]) -> str:
+    """`# Schema` listing each file with its top-level definitions."""
+    lines = ["# Schema", ""]
+    for cf in code_files:
+        lang = LANG_BY_EXT.get(cf.suffix.lower(), "")
+        text = _read_text(cf) or ""
+        defs = _extract_defs(text, lang)
+        lines.append(f"### `{cf.relative_to(root).as_posix()}`")
+        if defs:
+            lines += [f"- {kind} `{name}`" for name, kind in defs]
+        else:
+            lines.append(f"- {lang} source ({text.count(chr(10)) + 1} lines)")
+        lines.append("")
+    return "\n".join(lines).strip()

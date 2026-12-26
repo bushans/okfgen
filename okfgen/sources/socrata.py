@@ -17,24 +17,42 @@ Selected via `socrata:` — a dataset URL, `domain/4x4-id`, or a domain + --data
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import re
 from typing import Dict, List, Optional
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from ..model import Bundle, Concept, LogEntry, make_source, slugify, utcnow_iso
+from ..model import Bundle, Concept, LogEntry, make_source, md_table, slugify, utcnow_iso
 from .base import Source, SourceError, reject_credentials
 
 _PREFIX = "socrata:"
 _UA = "okfgen/0.1 (+https://github.com/GoogleCloudPlatform/knowledge-catalog)"
 # A 4x4 id as a whole path segment, so "traffic-data" in a slug is not matched.
 _ID_RE = re.compile(r"(?:^|/)([a-z0-9]{4}-[a-z0-9]{4})(?=$|[/.?#])")
+_DESC_MAX = 120  # chars of a column description shown in the schema table
+_CELL_MAX = 40   # chars of a sample value shown in the examples table
 _ID_ONLY_RE = re.compile(r"^[a-z0-9]{4}-[a-z0-9]{4}$")
 
 
 def _strip_prefix(value: str) -> str:
     return value[len(_PREFIX):].strip() if value.lower().startswith(_PREFIX) else value.strip()
+
+
+def _credibility_source(meta: Dict, resource: str, name: str) -> Dict:
+    """A `sources` entry carrying Socrata's real credibility signals (§5.1):
+    publisher (author), all-time views (usage_count), last data update."""
+    last_mod = None
+    if meta.get("rowsUpdatedAt"):
+        try:
+            last_mod = _dt.datetime.fromtimestamp(
+                int(meta["rowsUpdatedAt"]), _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (ValueError, OverflowError, OSError):
+            last_mod = None
+    return make_source(resource, id="dataset", title=name,
+                       author=meta.get("attribution") or None,
+                       usage_count=meta.get("viewCount"), last_modified=last_mod)
 
 
 class SocrataSource(Source):
@@ -86,30 +104,23 @@ class SocrataSource(Source):
         name = meta.get("name") or dataset_id
         description = (meta.get("description") or f"Socrata dataset `{dataset_id}`.").strip()
         page_url = f"{base}/d/{dataset_id}"
-
-        columns = [c for c in meta.get("columns", []) if not str(c.get("fieldName", "")).startswith(":")]
+        columns = [c for c in meta.get("columns", [])
+                   if not str(c.get("fieldName", "")).startswith(":")]
 
         bundle = Bundle(title=name, description=description[:200], source=page_url)
+        bundle.add(self._overview_concept(meta, domain, dataset_id, name, description,
+                                          page_url, columns))
+        table_source = _credibility_source(meta, f"{base}/resource/{dataset_id}", name)
+        bundle.add(self._table_concept(base, domain, dataset_id, name, columns, table_source))
+        bundle.log_entries.append(LogEntry(
+            date=utcnow_iso()[:10], action="Fetched",
+            text=f"Cataloged Socrata dataset '{dataset_id}' from {domain} "
+                 f"({len(columns)} columns).",
+        ))
+        return bundle
 
-        # Real credibility signals from Socrata metadata (§5.1): the publisher
-        # (author), the all-time view count (usage_count), and when the data was
-        # last updated (last_modified).
-        last_mod = None
-        if meta.get("rowsUpdatedAt"):
-            try:
-                import datetime as _dt
-                last_mod = _dt.datetime.fromtimestamp(
-                    int(meta["rowsUpdatedAt"]), _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            except (ValueError, OverflowError, OSError):
-                last_mod = None
-        ds_source = make_source(
-            page_url, id="dataset", title=name,
-            author=meta.get("attribution") or None,
-            usage_count=meta.get("viewCount"),
-            last_modified=last_mod,
-        )
-
-        # Overview concept.
+    def _overview_concept(self, meta, domain, dataset_id, name, description,
+                          page_url, columns) -> Concept:
         meta_lines = []
         if meta.get("category"):
             meta_lines.append(f"- **Category:** {meta['category']}")
@@ -118,45 +129,22 @@ class SocrataSource(Source):
         if meta.get("viewCount") is not None:
             meta_lines.append(f"- **Views:** {meta['viewCount']:,}")
         meta_lines.append(f"- **Columns:** {len(columns)}")
-        overview_body = [description, "", "# Schema", "",
-                         f"- [{name} — table](/tables/{slugify(dataset_id)}.md) "
-                         f"— {len(columns)} columns"]
-        if meta_lines:
-            overview_body += ["", "## Metadata", ""] + meta_lines
-
-        bundle.add(Concept(
-            path="overview.md",
-            type="Dataset",
-            title=name,
-            description=description[:200],
+        body = [description, "", "# Schema", "",
+                f"- [{name} — table](/tables/{slugify(dataset_id)}.md) — {len(columns)} columns",
+                "", "## Metadata", ""] + meta_lines
+        return Concept(
+            path="overview.md", type="Dataset", title=name, description=description[:200],
             resource=page_url,
             tags=(["open-data", domain] + ([meta["category"]] if meta.get("category") else []))[:10],
-            sources=[ds_source],
-            body="\n".join(overview_body),
-        ))
-
-        # Table concept with schema + example rows.
-        table_source = make_source(
-            f"{base}/resource/{dataset_id}", id="dataset", title=name,
-            author=meta.get("attribution") or None,
-            usage_count=meta.get("viewCount"), last_modified=last_mod,
+            sources=[_credibility_source(meta, page_url, name)],
+            body="\n".join(body),
         )
-        bundle.add(self._table_concept(base, domain, dataset_id, name, columns, table_source))
-
-        bundle.log_entries.append(LogEntry(
-            date=utcnow_iso()[:10], action="Fetched",
-            text=f"Cataloged Socrata dataset '{dataset_id}' from {domain} "
-                 f"({len(columns)} columns).",
-        ))
-        return bundle
 
     def _table_concept(self, base, domain, dataset_id, name, columns, source=None) -> Concept:
-        rows: List[str] = ["# Schema", "", "| Column | Field | Type | Description |",
-                           "|---|---|---|---|"]
-        for c in columns:
-            desc = str(c.get("description", "")).replace("|", "\\|").replace("\n", " ")[:120]
-            rows.append(f"| {c.get('name','')} | `{c.get('fieldName','')}` | "
-                        f"{c.get('dataTypeName','')} | {desc} |")
+        rows: List[str] = ["# Schema", ""] + md_table(
+            ["Column", "Field", "Type", "Description"],
+            [(c.get("name", ""), f"`{c.get('fieldName', '')}`", c.get("dataTypeName", ""),
+              str(c.get("description", ""))[:_DESC_MAX]) for c in columns])
 
         body = "\n".join(rows)
 
@@ -165,11 +153,9 @@ class SocrataSource(Source):
             sample = self._get(f"{base}/resource/{dataset_id}.json?$limit=3")
             if isinstance(sample, list) and sample:
                 field_names = [c["fieldName"] for c in columns][:8]
-                ex = ["", "# Examples", "", "| " + " | ".join(field_names) + " |",
-                      "|" + "|".join("---" for _ in field_names) + "|"]
-                for row in sample[:3]:
-                    cells = [str(row.get(f, "")).replace("|", "\\|")[:40] for f in field_names]
-                    ex.append("| " + " | ".join(cells) + " |")
+                ex = ["", "# Examples", ""] + md_table(
+                    field_names, [[row.get(f, "") for f in field_names] for row in sample[:3]],
+                    max_cell=_CELL_MAX)
                 body += "\n" + "\n".join(ex)
         except SourceError:
             pass

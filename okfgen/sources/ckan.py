@@ -22,11 +22,12 @@ from typing import Dict, List, Optional
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 
-from ..model import (Bundle, Concept, LogEntry, make_source, slugify, unique_paths,
+from ..model import (Bundle, Concept, LogEntry, make_source, md_table, slugify, unique_paths,
                      utcnow_iso)
 from .base import Source, SourceError, reject_credentials
 
 _PREFIX = "ckan:"
+_CELL_MAX = 40  # chars of a sample value shown in the examples table
 _UA = "okfgen/0.1 (+https://github.com/GoogleCloudPlatform/knowledge-catalog)"
 
 
@@ -81,51 +82,15 @@ class CkanSource(Source):
         self._base = ""
         slug = self._parse_input()
         pkg = self._api("package_show", id=slug)
-
         portal = urlparse(self._base).netloc
-        title = pkg.get("title") or slug
-        org = (pkg.get("organization") or {}).get("title", "")
-        tags = [t.get("name") for t in pkg.get("tags", []) if t.get("name")]
+        description = (pkg.get("notes") or f"CKAN dataset `{slug}`.").strip()[:200]
 
-        bundle = Bundle(
-            title=title,
-            description=(pkg.get("notes") or f"CKAN dataset `{slug}`.").strip()[:200],
-            source=f"{self._base}/dataset/{slug}",
-        )
-
+        bundle = Bundle(title=pkg.get("title") or slug, description=description,
+                        source=f"{self._base}/dataset/{slug}")
         resources = pkg.get("resources", [])
         res_paths = unique_paths(
             "resources", [slugify(r.get("name") or r.get("id")) for r in resources])
-        body_lines: List[str] = []
-        if pkg.get("notes"):
-            body_lines += [pkg["notes"].strip(), ""]
-        body_lines += ["# Schema", "", "Resources in this dataset:", ""]
-        for r, path in zip(resources, res_paths):
-            body_lines.append(
-                f"- [{r.get('name') or r.get('id')}](/{path}) — {r.get('format', '?')}"
-            )
-        body_lines += ["", "## Metadata", ""]
-        if org:
-            body_lines.append(f"- **Publisher:** {org}")
-        if pkg.get("license_title"):
-            body_lines.append(f"- **License:** {pkg['license_title']}")
-        if pkg.get("metadata_modified"):
-            body_lines.append(f"- **Last modified:** {pkg['metadata_modified']}")
-        body_lines.append(f"- **Resources:** {len(resources)}")
-
-        page_url = f"{self._base}/dataset/{slug}"
-        bundle.add(Concept(
-            path="overview.md",
-            type="Dataset",
-            title=title,
-            description=(pkg.get("notes") or f"CKAN dataset `{slug}`.").strip()[:200],
-            resource=page_url,
-            tags=(["open-data", portal] + tags)[:12],
-            sources=[make_source(page_url, id="dataset", title=title,
-                                 author=org or None,
-                                 last_modified=pkg.get("metadata_modified"))],
-            body="\n".join(body_lines),
-        ))
+        bundle.add(self._overview_concept(pkg, slug, portal, description, resources, res_paths))
 
         n_schemas = 0
         for r, path in zip(resources, res_paths):
@@ -140,6 +105,34 @@ class CkanSource(Source):
                  f"'{slug}' on {portal} ({n_schemas} with live column schemas).",
         ))
         return bundle
+
+    def _overview_concept(self, pkg: Dict, slug: str, portal: str, description: str,
+                          resources: List[Dict], res_paths: List[str]) -> Concept:
+        """The `Dataset` concept: notes, a resource index, and publisher metadata."""
+        title = pkg.get("title") or slug
+        org = (pkg.get("organization") or {}).get("title", "")
+        tags = [t.get("name") for t in pkg.get("tags", []) if t.get("name")]
+        body: List[str] = [pkg["notes"].strip(), ""] if pkg.get("notes") else []
+        body += ["# Schema", "", "Resources in this dataset:", ""]
+        body += [f"- [{r.get('name') or r.get('id')}](/{path}) — {r.get('format', '?')}"
+                 for r, path in zip(resources, res_paths)]
+        body += ["", "## Metadata", ""]
+        if org:
+            body.append(f"- **Publisher:** {org}")
+        if pkg.get("license_title"):
+            body.append(f"- **License:** {pkg['license_title']}")
+        if pkg.get("metadata_modified"):
+            body.append(f"- **Last modified:** {pkg['metadata_modified']}")
+        body.append(f"- **Resources:** {len(resources)}")
+
+        page_url = f"{self._base}/dataset/{slug}"
+        return Concept(
+            path="overview.md", type="Dataset", title=title, description=description,
+            resource=page_url, tags=(["open-data", portal] + tags)[:12],
+            sources=[make_source(page_url, id="dataset", title=title, author=org or None,
+                                 last_modified=pkg.get("metadata_modified"))],
+            body="\n".join(body),
+        )
 
     def _resource_concept(self, slug: str, portal: str, r: Dict, path: str,
                           dataset_modified=None):
@@ -158,23 +151,14 @@ class CkanSource(Source):
                 fields = [f for f in ds.get("fields", []) if not str(f.get("id", "")).startswith("_")]
                 if fields:
                     had_schema = True
-                    body_parts.append("# Schema")
-                    body_parts.append("")
-                    body_parts.append("| Column | Type |")
-                    body_parts.append("|---|---|")
-                    for f in fields:
-                        body_parts.append(f"| `{f.get('id')}` | {f.get('type')} |")
+                    body_parts += ["# Schema", ""] + md_table(
+                        ["Column", "Type"], [(f"`{f.get('id')}`", f.get("type")) for f in fields])
                     rows = ds.get("records", [])
                     if rows:
-                        body_parts.append("")
-                        body_parts.append("# Examples")
-                        body_parts.append("")
                         cols = [f["id"] for f in fields]
-                        body_parts.append("| " + " | ".join(cols) + " |")
-                        body_parts.append("|" + "|".join("---" for _ in cols) + "|")
-                        for row in rows[:3]:
-                            cells = [str(row.get(c, "")).replace("|", "\\|")[:40] for c in cols]
-                            body_parts.append("| " + " | ".join(cells) + " |")
+                        body_parts += ["", "# Examples", ""] + md_table(
+                            cols, [[row.get(c, "") for c in cols] for row in rows[:3]],
+                            max_cell=_CELL_MAX)
                     total = ds.get("total")
                     if total is not None:
                         body_parts.append("")

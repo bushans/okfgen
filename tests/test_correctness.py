@@ -206,3 +206,33 @@ def test_enrich_is_idempotent(tmp_path):
     assert "# Related" in first["tables/edu-courses.md"]  # referenced by enrollments
     enrich_bundle(str(out))
     assert snapshot() == first
+
+
+# --- shared markdown table helper ---------------------------------------------
+
+from okfgen.model import md_cell, md_table  # noqa: E402
+
+
+def test_md_cell_escapes_pipes_collapses_newlines_and_truncates():
+    assert md_cell("a|b\r\nc\nd") == "a\\|b c d"
+    assert md_cell("abcdef", max_len=3) == "abc"
+    assert md_cell(None) == "None" and md_cell(42) == "42"
+
+
+def test_md_table_shape():
+    assert md_table(["A", "B|C"], [(1, "x\ny"), ("long value", 2)], max_cell=4) == [
+        "| A | B\\|C |",
+        "|---|---|",
+        "| 1 | x y |",
+        "| long | 2 |",
+    ]
+
+
+def test_multiline_descriptions_no_longer_break_schema_tables(tmp_path):
+    schema = tmp_path / "s.json"
+    schema.write_text('{"project":"p","datasets":[{"id":"s","tables":[{"name":"t","columns":'
+                      '[{"name":"id","type":"STRING","description":"line one\\nline | two"}]}]}]}',
+                      encoding="utf-8")
+    table = next(c for c in SchemaSource(f"schema:{schema}").build().concepts
+                 if c.path.startswith("tables/"))
+    assert "| `id` | STRING |  | line one line \\| two |" in table.body

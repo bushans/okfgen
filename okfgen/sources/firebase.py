@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from typing import Dict
 
-from ..model import (Bundle, Concept, LogEntry, make_source, slugify, unique_paths,
+from ..model import (Bundle, Concept, LogEntry, make_source, md_table, slugify, unique_paths,
                      utcnow_iso)
 from .base import Source, SourceError
 
@@ -126,9 +126,9 @@ class FirebaseSource(Source):
                 body=f"Sampling failed: {exc}",
             )
 
-        rows = ["# Schema", "", "| Field | Inferred type(s) |", "|---|---|"]
-        for name, types in field_types.items():
-            rows.append(f"| {name} | {', '.join(sorted(types))} |")
+        rows = ["# Schema", ""] + md_table(
+            ["Field", "Inferred type(s)"],
+            [(name, ", ".join(sorted(types))) for name, types in field_types.items()])
         body = "\n".join(rows)
         if examples:
             body += "\n\n# Examples\n\n" + "\n".join(f"- Document id `{e}`" for e in examples)

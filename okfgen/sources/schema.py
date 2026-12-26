@@ -33,7 +33,7 @@ import re
 from pathlib import Path
 from typing import Dict, List
 
-from ..model import (Bundle, Concept, LogEntry, make_source, slugify, unique_paths,
+from ..model import (Bundle, Concept, LogEntry, make_source, md_table, slugify, unique_paths,
                      utcnow_iso)
 from .base import Source, SourceError
 
@@ -140,10 +140,10 @@ class SchemaSource(Source):
     def _table_concept(self, ds_id: str, table: Dict, path: str) -> Concept:
         name = table.get("name") or "table"
         cols = table.get("columns") or []
-        rows = ["# Schema", "", "| Column | Type | Mode | Description |", "|---|---|---|---|"]
-        for c in cols:
-            desc = str(c.get("description", "")).replace("|", "\\|")
-            rows.append(f"| `{c.get('name','')}` | {c.get('type','')} | {c.get('mode','')} | {desc} |")
+        rows = ["# Schema", ""] + md_table(
+            ["Column", "Type", "Mode", "Description"],
+            [(f"`{c.get('name', '')}`", c.get("type", ""), c.get("mode", ""),
+              c.get("description", "")) for c in cols])
         body = "\n".join(rows)
         meta = []
         if table.get("num_rows") is not None:

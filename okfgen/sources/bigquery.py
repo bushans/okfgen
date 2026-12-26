@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import List
 
-from ..model import (Bundle, Concept, LogEntry, make_source, slugify, unique_paths,
+from ..model import (Bundle, Concept, LogEntry, make_source, md_table, slugify, unique_paths,
                      utcnow_iso)
 from .base import Source, SourceError
 
@@ -117,10 +117,9 @@ class BigQuerySource(Source):
         return bundle
 
     def _table_concept(self, project: str, ds_id: str, table, path: str) -> Concept:
-        rows: List[str] = ["# Schema", "", "| Column | Type | Mode | Description |", "|---|---|---|---|"]
-        for fld in table.schema:
-            desc = (fld.description or "").replace("|", "\\|")
-            rows.append(f"| {fld.name} | {fld.field_type} | {fld.mode} | {desc} |")
+        rows: List[str] = ["# Schema", ""] + md_table(
+            ["Column", "Type", "Mode", "Description"],
+            [(f.name, f.field_type, f.mode, f.description or "") for f in table.schema])
 
         meta = []
         if table.num_rows is not None:

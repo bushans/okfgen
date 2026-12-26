@@ -58,6 +58,23 @@ def make_source(resource: str, *, id=None, title=None, author=None,
     return entry
 
 
+def md_cell(value: Any, max_len: int = 0) -> str:
+    """One markdown table cell: line breaks collapsed, pipes escaped,
+    optionally truncated, so source text can never break the table."""
+    text = str(value).replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    text = text.replace("|", "\\|")
+    return text[:max_len] if max_len else text
+
+
+def md_table(headers: List[str], rows: Iterable[Iterable[Any]], max_cell: int = 0) -> List[str]:
+    """Lines of a markdown table; every cell goes through md_cell()."""
+    lines = ["| " + " | ".join(md_cell(h) for h in headers) + " |",
+             "|" + "|".join("---" for _ in headers) + "|"]
+    for row in rows:
+        lines.append("| " + " | ".join(md_cell(c, max_cell) for c in row) + " |")
+    return lines
+
+
 def utcnow_iso() -> str:
     # Honor a fixed timestamp so committed sample bundles are reproducible.
     override = __import__("os").environ.get("OKFGEN_TIMESTAMP")

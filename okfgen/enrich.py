@@ -145,6 +145,9 @@ def _authored_links(concept: LoadedConcept) -> List[str]:
     return links
 
 
+Joins = Dict[str, List[Tuple[str, LoadedConcept]]]
+
+
 def enrich_bundle(
     bundle_dir: str,
     out_dir: Optional[str] = None,
@@ -154,79 +157,87 @@ def enrich_bundle(
     bundle = load_bundle(bundle_dir)
     report = EnrichReport()
     table_index = _build_table_index(bundle)
-
-    # --- Pass 2a: infer join paths and inject them as links --------------
-    inferred: Dict[str, List[Tuple[str, LoadedConcept]]] = {}
-    for c in bundle.concepts:
-        if not _is_tableish(c):
-            continue
-        joins = _infer_joins(c, table_index)
-        if joins:
-            inferred[c.path] = joins
-
-    # Recompute a link graph that INCLUDES the inferred joins, for backlinks.
-    augmented_links: Dict[str, List[str]] = {c.path: _authored_links(c) for c in bundle.concepts}
-    for path, joins in inferred.items():
-        for _col, target in joins:
-            if target.path not in augmented_links[path]:
-                augmented_links[path].append(target.path)
-
-    backlinks: Dict[str, List[str]] = {c.path: [] for c in bundle.concepts}
-    for src, targets in augmented_links.items():
-        for dst in targets:
-            if dst in backlinks and src not in backlinks[dst]:
-                backlinks[dst].append(src)
+    inferred = _infer_all_joins(bundle, table_index)
+    links, backlinks = _link_graph(bundle, inferred)
 
     out_root = Path(out_dir) if out_dir else bundle.directory
     if out_dir and Path(out_dir).resolve() != bundle.directory.resolve():
         _copy_tree(bundle.directory, Path(out_dir))
 
     for c in bundle.concepts:
-        body = _strip_section(_strip_section(c.body, _JOINS_HEADING), _RELATED_HEADING)
-        changed = False
-        fm = dict(c.frontmatter)
-
-        # Optional LLM description rewrite.
-        if use_llm:
-            from .llm import enrich_description
-            new_desc = enrich_description(c.title, c.type, body, doc_context)
-            if new_desc and new_desc != c.description:
-                fm["description"] = new_desc
-                report.descriptions_rewritten += 1
-                changed = True
-
-        # Joins section.
-        joins = inferred.get(c.path, [])
-        if joins:
-            lines = [_JOINS_HEADING, ""]
-            for col, target in joins:
-                lines.append(f"- `{col}` → [{target.title}]({_rel_link(c.path, target.path)})")
-            body = body.rstrip("\n") + "\n\n" + "\n".join(lines)
-            report.joins_added += len(joins)
-            changed = True
-
-        # Related (backlinks) section — incoming links not already outgoing.
-        incoming = [p for p in backlinks.get(c.path, []) if p not in augmented_links[c.path]]
-        if incoming:
-            lines = [_RELATED_HEADING, "", "Referenced by:"]
-            for src_path in sorted(incoming):
-                src = bundle.get(src_path)
-                if src:
-                    lines.append(f"- [{src.title}]({_rel_link(c.path, src.path)})")
-            body = body.rstrip("\n") + "\n\n" + "\n".join(lines)
-            report.backlinks_added += len(incoming)
-            changed = True
-
-        if changed:
+        incoming = [p for p in backlinks.get(c.path, []) if p not in links[c.path]]
+        rewritten = _enrich_concept(c, bundle, inferred.get(c.path, []), incoming,
+                                    report, use_llm, doc_context)
+        if rewritten is not None:
             report.concepts_changed += 1
             dest = out_root / c.path
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(yamlfm.dump_document(fm, body), encoding="utf-8",
+            dest.write_text(rewritten, encoding="utf-8",
                             errors="replace")  # lone surrogates from source text
 
     _append_log(out_root, report)
     report.notes.append(f"table concepts indexed: {len(table_index)}")
     return report
+
+
+def _infer_all_joins(bundle: LoadedBundle, table_index: Dict[str, LoadedConcept]) -> Joins:
+    """Pass 2a: foreign-key join paths for every table-like concept."""
+    inferred: Joins = {}
+    for c in bundle.concepts:
+        joins = _infer_joins(c, table_index) if _is_tableish(c) else []
+        if joins:
+            inferred[c.path] = joins
+    return inferred
+
+
+def _link_graph(bundle: LoadedBundle, inferred: Joins):
+    """(outgoing links incl. inferred joins, incoming links) per concept path."""
+    links: Dict[str, List[str]] = {c.path: _authored_links(c) for c in bundle.concepts}
+    for path, joins in inferred.items():
+        for _col, target in joins:
+            if target.path not in links[path]:
+                links[path].append(target.path)
+    backlinks: Dict[str, List[str]] = {c.path: [] for c in bundle.concepts}
+    for src, targets in links.items():
+        for dst in targets:
+            if dst in backlinks and src not in backlinks[dst]:
+                backlinks[dst].append(src)
+    return links, backlinks
+
+
+def _enrich_concept(c: LoadedConcept, bundle: LoadedBundle,
+                    joins: List[Tuple[str, LoadedConcept]], incoming: List[str],
+                    report: EnrichReport, use_llm: bool, doc_context: str) -> Optional[str]:
+    """The concept's rewritten document, or None when nothing changed."""
+    body = _strip_section(_strip_section(c.body, _JOINS_HEADING), _RELATED_HEADING)
+    fm = dict(c.frontmatter)
+    changed = False
+
+    if use_llm:
+        from .llm import enrich_description
+        new_desc = enrich_description(c.title, c.type, body, doc_context)
+        if new_desc and new_desc != c.description:
+            fm["description"] = new_desc
+            report.descriptions_rewritten += 1
+            changed = True
+
+    if joins:
+        lines = [_JOINS_HEADING, ""] + [
+            f"- `{col}` → [{target.title}]({_rel_link(c.path, target.path)})"
+            for col, target in joins]
+        body = body.rstrip("\n") + "\n\n" + "\n".join(lines)
+        report.joins_added += len(joins)
+        changed = True
+
+    if incoming:  # backlinks: incoming links not already outgoing
+        lines = [_RELATED_HEADING, "", "Referenced by:"] + [
+            f"- [{src.title}]({_rel_link(c.path, src.path)})"
+            for src in (bundle.get(p) for p in sorted(incoming)) if src]
+        body = body.rstrip("\n") + "\n\n" + "\n".join(lines)
+        report.backlinks_added += len(incoming)
+        changed = True
+
+    return yamlfm.dump_document(fm, body) if changed else None
 
 
 def _copy_tree(src: Path, dst: Path) -> None:
