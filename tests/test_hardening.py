@@ -453,3 +453,69 @@ def test_mcp_results_are_always_utf8_encodable(tmp_path):
     for result in (generate_bundle(f"schema:{schema}", out_dir=str(tmp_path / "b")),
                    make_skill(f"schema:{schema}", out_dir=str(tmp_path / "sk"))):
         result.encode("utf-8")  # must not raise
+
+
+# --- Batch B, phase 1: query-string tokens, bare credentials, skill retry ----
+
+from okfgen.sources.base import has_credentials, redact_url, scrub_secrets  # noqa: E402
+
+BARE = f"u:{TOKEN}@host/abcd-1234"
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("https://host/o/r.git?token=abcd1234&x=1", "https://host/o/r.git?token=***&x=1"),
+    ("https://h/x?access_token=zz99zz&API_KEY=k1k2k3", "https://h/x?access_token=***&API_KEY=***"),
+    ("https://h/x?page=2&sort=name", "https://h/x?page=2&sort=name"),
+])
+def test_redact_url_masks_secret_query_values(raw, expected):
+    assert redact_url(raw) == expected
+
+
+def test_bare_userinfo_is_detected_without_false_positives():
+    assert has_credentials(BARE)
+    for plain in ["C:\\Users\\me\\repo", "git@github.com:o/r.git", "schema:./a@b.json",
+                  "bq:my-project", "./docs/readme.md"]:
+        assert not has_credentials(plain), plain
+
+
+@pytest.mark.parametrize("kind", ["web", "socrata", "ckan", "git", "local", "schema"])
+def test_forced_type_never_echoes_bare_credentials(kind, monkeypatch, capsys):
+    from okfgen.cli import main
+    monkeypatch.setattr(git_mod.shutil, "which", lambda _: "git")
+    monkeypatch.setattr(git_mod.subprocess, "run",
+                        _fake_clone(128, f"fatal: '{BARE}' does not appear to be a repo"))
+    assert main(["generate", BARE, "-t", kind]) == 2
+    captured = capsys.readouterr()
+    assert TOKEN not in captured.err and TOKEN not in captured.out
+    assert TOKEN not in generate_bundle(BARE, source_type=kind)
+
+
+def test_scrub_secrets_removes_query_and_userinfo_values():
+    src = f"https://u:{TOKEN}@h/x?token=qq11qq22"
+    text = f"boom {src} and again {TOKEN} and qq11qq22"
+    cleaned = scrub_secrets(text, src)
+    assert TOKEN not in cleaned and "qq11qq22" not in cleaned
+
+
+def test_webdocs_stores_masked_urls_but_fetches_the_original():
+    seen = []
+
+    class _W(WebDocsSource):
+        def _fetch(self, url):
+            seen.append(url)
+            return "<title>Docs</title><p>Hi.</p>"
+
+    bundle = _W("https://docs.example.com/?token=abcd1234").build()
+    assert seen == ["https://docs.example.com/?token=abcd1234"]
+    assert "abcd1234" not in bundle.source
+    assert all("abcd1234" not in c.render() for c in bundle.concepts)
+
+
+def test_failed_skill_run_does_not_block_retry(tmp_path):
+    from okfgen.skill import build_skill
+    out = tmp_path / "skill"
+    with pytest.raises(SourceError):
+        build_skill(f"schema:{tmp_path / 'missing.json'}", str(out))
+    schema = tmp_path / "s.json"
+    schema.write_text(SCHEMA, encoding="utf-8")
+    assert build_skill(f"schema:{schema}", str(out)).concept_count >= 1

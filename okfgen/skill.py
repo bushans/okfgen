@@ -48,8 +48,8 @@ def _is_bundle(path: str) -> bool:
 
 def _obtain_bundle(input_value: str, reference_dir: Path,
                    kind: Optional[str], options: Optional[dict]) -> LoadedBundle:
-    """Get an OKF bundle into `reference_dir`: copy an existing one, or generate."""
-    reference_dir.mkdir(parents=True, exist_ok=True)
+    """Get an OKF bundle into `reference_dir`: copy an existing one, or generate.
+    Nothing is created until the source builds, so a failed run can be retried."""
     if _is_bundle(input_value):
         shutil.copytree(input_value, reference_dir, dirs_exist_ok=True)
     else:

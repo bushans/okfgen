@@ -31,6 +31,7 @@ from typing import Optional
 from .detect import build_source
 from .model import write_bundle, slugify
 from .sources import REGISTRY, SourceError
+from .sources.base import scrub_secrets
 
 SERVER_NAME = "okfgen"
 
@@ -58,7 +59,7 @@ def generate_bundle(source: str, out_dir: Optional[str] = None,
         src = build_source(source, kind=source_type, options={})
         bundle = src.build()
     except SourceError as exc:
-        return f"error: {exc}"
+        return f"error: {scrub_secrets(str(exc), source)}"
     out = out_dir or f"{slugify(bundle.title)}-okf"
     try:
         stats = write_bundle(bundle, Path(out), overwrite=overwrite)
@@ -143,7 +144,7 @@ def make_skill(source: str, out_dir: Optional[str] = None,
     except FileExistsError as exc:
         return f"error: {exc} Pass overwrite=true to replace it."
     except (FileNotFoundError, ValueError, SourceError) as exc:
-        return f"error: {exc}"
+        return f"error: {scrub_secrets(str(exc), source)}"
     return _utf8_safe(f"Wrote skill '{result.name}' to {result.out_dir} "
             f"({result.concept_count} concept(s) as reference).\n"
             f"description: {result.description}")

@@ -13,7 +13,7 @@ from urllib.parse import urldefrag, urljoin, urlparse
 from urllib.request import Request, urlopen
 
 from ..model import Bundle, Concept, LogEntry, slugify, utcnow_iso
-from .base import Source, SourceError, reject_credentials
+from .base import Source, SourceError, redact_url, reject_credentials
 
 _USER_AGENT = "okfgen/0.1 (+https://github.com/GoogleCloudPlatform/knowledge-catalog)"
 _SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header"}
@@ -92,7 +92,7 @@ class WebDocsSource(Source):
                 data = resp.read(2_000_000)
             return data.decode(charset, errors="replace")
         except Exception as exc:  # network errors, timeouts, 4xx/5xx
-            raise SourceError(f"Failed to fetch {url}: {exc}") from exc
+            raise SourceError(f"Failed to fetch {redact_url(url)}: {exc}") from exc
 
     def build(self) -> Bundle:
         reject_credentials(self.input_value)
@@ -102,7 +102,7 @@ class WebDocsSource(Source):
         parsed_seed = urlparse(seed)
         host = parsed_seed.netloc
         title = self.options.get("title") or (host + parsed_seed.path).strip("/") or host
-        bundle = Bundle(title=f"{title} docs", source=seed)
+        bundle = Bundle(title=f"{title} docs", source=redact_url(seed))
 
         queue: List[Tuple[str, int]] = [(urldefrag(seed).url, 0)]
         seen: Set[str] = set()
@@ -137,7 +137,7 @@ class WebDocsSource(Source):
                 type="Web Page",
                 title=page_title[:150],
                 description=self._summary(ext),
-                resource=url,
+                resource=redact_url(url),
                 tags=["documentation", host],
                 body=body,
             ))

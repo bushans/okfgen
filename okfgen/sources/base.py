@@ -21,6 +21,17 @@ _SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://")
 # Adapters match their prefixes case-insensitively, so this must too.
 _SCHEMELESS_PREFIX_RE = re.compile(r"^\s*(?:ckan|socrata):(?![A-Za-z][A-Za-z0-9+.\-]*://)",
                                    re.IGNORECASE)
+# A bare `user:secret@host...` with no scheme (e.g. passed with a forced
+# --type). Excludes `C:\\path` (backslash), `git@host:o/r` (no colon before
+# "@") and `schema:./x@y.json` ("/" before "@").
+_BARE_USERINFO_RE = re.compile(r"^\s*[^\s/@:\\]+:[^\s/@\\]+@(?=[^\s/@])")
+# Query parameters whose values are credentials; masked wherever shown/stored.
+_SECRET_PARAMS = ("token", "access_token", "refresh_token", "id_token", "auth", "key",
+                  "api_key", "apikey", "password", "passwd", "pwd", "secret",
+                  "client_secret", "private_token", "sig", "signature")
+_SECRET_QUERY_RE = re.compile(r"([?&](?:" + "|".join(_SECRET_PARAMS) + r")=)([^&#\s]*)",
+                              re.IGNORECASE)
+_MIN_SECRET_LEN = 4  # don't scrub trivial values like a "git" user from output
 
 
 def _userinfo_span(text: str) -> Optional[Tuple[int, int]]:
@@ -31,6 +42,9 @@ def _userinfo_span(text: str) -> Optional[Tuple[int, int]]:
     else:
         prefix = _SCHEMELESS_PREFIX_RE.match(text)
         if not prefix:
+            bare = _BARE_USERINFO_RE.match(text)
+            if bare:
+                return len(text) - len(text.lstrip()), bare.end()
             return None
         start = prefix.end()
     rest = text[start:]
@@ -61,9 +75,29 @@ def url_userinfo(text: str) -> str:
 
 
 def redact_url(text: str) -> str:
-    """`text` with any `user:secret@` removed from its URL; else unchanged."""
+    """`text` with any `user:secret@` removed from its URL and credential-like
+    query values (`?token=...`) masked; otherwise unchanged."""
     span = _userinfo_span(text)
-    return text[:span[0]] + text[span[1]:] if span else text
+    if span:
+        text = text[:span[0]] + text[span[1]:]
+    return _SECRET_QUERY_RE.sub(r"\1***", text)
+
+
+def scrub_secrets(text: str, source: str) -> str:
+    """Remove `source`'s credentials (userinfo, secret query values) from
+    arbitrary text such as an error message that embeds it in a path."""
+    if not source:
+        return text
+    text = text.replace(source, redact_url(source))
+    info = url_userinfo(source)
+    if info:
+        text = text.replace(info + "@", "")
+    secrets = ([info.split(":", 1)[-1]] if info else [])
+    secrets += [m.group(2) for m in _SECRET_QUERY_RE.finditer(source)]
+    for secret in secrets:
+        if len(secret) >= _MIN_SECRET_LEN:
+            text = text.replace(secret, "***")
+    return text
 
 
 def reject_credentials(value: str) -> None:

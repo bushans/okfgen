@@ -10,7 +10,7 @@ from . import __version__
 from .detect import build_source
 from .model import write_bundle
 from .sources import REGISTRY, SourceError
-from .sources.base import redact_url
+from .sources.base import redact_url, scrub_secrets
 from .validate import validate_bundle
 
 
@@ -138,7 +138,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     try:
         source = build_source(args.input, kind=args.type, options=options)
     except SourceError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {scrub_secrets(str(exc), args.input)}", file=sys.stderr)
         return 2
 
     print(f"[okfgen] source type: {source.kind}", file=sys.stderr)
@@ -146,7 +146,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     try:
         bundle = source.build()
     except SourceError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {scrub_secrets(str(exc), args.input)}", file=sys.stderr)
         return 2
 
     out = args.out or _default_out(args.input, bundle.title)
@@ -257,7 +257,7 @@ def _cmd_skill(args: argparse.Namespace) -> int:
             use_llm=args.llm, overwrite=args.overwrite,
         )
     except (FileExistsError, FileNotFoundError, ValueError, SourceError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {scrub_secrets(str(exc), args.input)}", file=sys.stderr)
         return 2
     print(f"[okfgen] wrote skill '{result.name}' to {result.out_dir} "
           f"({result.concept_count} concept(s) as reference).", file=sys.stderr)

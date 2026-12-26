@@ -9,21 +9,12 @@ import tempfile
 from pathlib import Path
 
 from ..model import Bundle
-from .base import Source, SourceError, redact_url, url_userinfo
+from .base import Source, SourceError, redact_url, scrub_secrets
 from .scan import scan_directory
 
 
-_MIN_SECRET_LEN = 4  # don't scrub trivial user names like "git" from output
-
-
-def _scrub(text: str, url: str) -> str:
-    """Remove the credentials of `url` from arbitrary text (e.g. git stderr)."""
-    userinfo = url_userinfo(url)
-    if not userinfo:
-        return text
-    text = text.replace(url, redact_url(url)).replace(userinfo + "@", "")
-    secret = userinfo.split(":", 1)[1] if ":" in userinfo else userinfo
-    return text.replace(secret, "***") if len(secret) >= _MIN_SECRET_LEN else text
+# Kept as a module name for callers/tests; the logic lives in base.
+_scrub = scrub_secrets
 
 
 # Recognize common git remote spellings.
