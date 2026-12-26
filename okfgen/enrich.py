@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from . import yamlfm
-from .consumer import LoadedBundle, LoadedConcept, load_bundle
+from .consumer import _LINK_RE, LoadedBundle, LoadedConcept, _resolve_link, load_bundle
 from .model import utcnow_iso
 
 _JOINS_HEADING = "# Joins"
@@ -43,12 +43,12 @@ def _is_tableish(c: LoadedConcept) -> bool:
 
 
 def _singular(name: str) -> str:
-    if name.endswith("ies"):
-        return name[:-3] + "y"
-    if name.endswith("ses"):
-        return name[:-2]
-    if name.endswith("s") and not name.endswith("ss"):
-        return name[:-1]
+    if name.endswith("ies") and len(name) > 3:
+        return name[:-3] + "y"  # categories -> category
+    if name.endswith(("sses", "xes", "ches", "shes")):
+        return name[:-2]  # classes -> class, boxes -> box (but courses -> course)
+    if name.endswith("s") and not name.endswith(("ss", "us", "is")):
+        return name[:-1]  # orders -> order; status, analysis stay as-is
     return name
 
 
@@ -132,6 +132,19 @@ def _strip_section(body: str, heading: str) -> str:
     return "\n".join(out).rstrip("\n")
 
 
+def _authored_links(concept: LoadedConcept) -> List[str]:
+    """Links the producer wrote. Ignores this agent's own `# Joins`/`# Related`
+    sections from an earlier run, which would otherwise count as authored and
+    suppress the backlinks on a second run."""
+    body = _strip_section(_strip_section(concept.body, _JOINS_HEADING), _RELATED_HEADING)
+    links: List[str] = []
+    for _label, target in _LINK_RE.findall(body):
+        resolved = _resolve_link(concept.path, target)
+        if resolved and resolved not in links:
+            links.append(resolved)
+    return links
+
+
 def enrich_bundle(
     bundle_dir: str,
     out_dir: Optional[str] = None,
@@ -152,7 +165,7 @@ def enrich_bundle(
             inferred[c.path] = joins
 
     # Recompute a link graph that INCLUDES the inferred joins, for backlinks.
-    augmented_links: Dict[str, List[str]] = {c.path: list(c.links) for c in bundle.concepts}
+    augmented_links: Dict[str, List[str]] = {c.path: _authored_links(c) for c in bundle.concepts}
     for path, joins in inferred.items():
         for _col, target in joins:
             if target.path not in augmented_links[path]:

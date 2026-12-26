@@ -151,3 +151,58 @@ def test_pyproject_lists_only_declared_dependencies(tmp_path):
 def test_package_json_of_unexpected_shape_is_ignored(tmp_path, content):
     _write(tmp_path / "package.json", content)
     assert "package.json" not in _deps_body(tmp_path)
+
+
+# --- enrich: idempotent backlinks, better singularization --------------------
+
+from okfgen.enrich import _singular, enrich_bundle  # noqa: E402
+from okfgen.model import write_bundle  # noqa: E402
+
+SCHOOL = (
+    '{"project":"school","datasets":[{"id":"edu","tables":['
+    '{"name":"courses","columns":[{"name":"course_id","type":"STRING"}]},'
+    '{"name":"students","columns":[{"name":"student_id","type":"STRING"}]},'
+    '{"name":"enrollments","columns":[{"name":"enrollment_id","type":"STRING"},'
+    '{"name":"course_id","type":"STRING"},{"name":"student_id","type":"STRING"}]}]}]}'
+)
+
+
+@pytest.mark.parametrize("plural, singular", [
+    ("courses", "course"), ("houses", "house"), ("databases", "database"),
+    ("categories", "category"), ("boxes", "box"), ("classes", "class"),
+    ("addresses", "address"), ("matches", "match"), ("orders", "order"),
+    ("status", "status"), ("analysis", "analysis"), ("glass", "glass"),
+])
+def test_singular(plural, singular):
+    assert _singular(plural) == singular
+
+
+def _school_bundle(tmp_path) -> Path:
+    schema = tmp_path / "school.json"
+    schema.write_text(SCHOOL, encoding="utf-8")
+    bundle = SchemaSource(f"schema:{schema}").build()
+    out = tmp_path / "bundle"
+    write_bundle(bundle, out)
+    return out
+
+
+def test_enrich_infers_join_to_courses(tmp_path):
+    out = _school_bundle(tmp_path)
+    enrich_bundle(str(out))
+    enrollments = (out / "tables" / "edu-enrollments.md").read_text(encoding="utf-8")
+    assert "`course_id` → [edu.courses]" in enrollments
+    assert "`student_id` → [edu.students]" in enrollments
+
+
+def test_enrich_is_idempotent(tmp_path):
+    out = _school_bundle(tmp_path)
+
+    def snapshot():
+        return {p.relative_to(out).as_posix(): p.read_text(encoding="utf-8")
+                for p in out.rglob("*.md") if p.name != "log.md"}
+
+    enrich_bundle(str(out))
+    first = snapshot()
+    assert "# Related" in first["tables/edu-courses.md"]  # referenced by enrollments
+    enrich_bundle(str(out))
+    assert snapshot() == first
