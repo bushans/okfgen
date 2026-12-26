@@ -41,6 +41,10 @@ _PREFERRED_ORDER = [
 # Plain scalars YAML 1.1 readers (incl. PyYAML) would turn into bool/null.
 _YAML11_SPECIAL = {"true", "false", "null", "yes", "no", "on", "off", "y", "n", "~"}
 _DATEISH = _re.compile(r"^\d{4}-\d{2}-\d{2}")
+# YAML 1.1 reads many digit-led forms as numbers (0x1A, 0b10, 1_000, 1e3) and
+# .inf/.nan as floats; quoting anything number-led is cheap and always safe.
+_NUMBER_START = _re.compile(r"^[-+]?(\.?\d|\.(?:inf|nan)\b)", _re.IGNORECASE)
+_INDICATOR_ONLY = {"=", "<<"}  # value / merge-key indicators in PyYAML
 # Characters a YAML reader rejects or treats as line breaks when written raw:
 # C0/C1 controls (incl. NEL), LS/PS, lone surrogates and the U+FFFE/FFFF
 # non-characters. They are written as escapes inside double quotes instead.
@@ -60,6 +64,8 @@ def _needs_quoting(s: str) -> bool:
         return True
     # Quote number- and date-looking strings so a stored string (e.g. version
     # "0.1" or "2024-01-01") is not coerced to a number or date on parse.
+    if s in _INDICATOR_ONLY or _NUMBER_START.match(s):
+        return True
     return bool(_NUMBERISH.match(s) or _DATEISH.match(s))
 
 
@@ -169,7 +175,10 @@ _VALUE_ERRORS = (ValueError, OverflowError, RecursionError, TypeError, IndexErro
 # (including sequences of mappings like `sources`), flow `[...]`/`{...}`,
 # quoted scalars with escapes, comments, bools, null, ints and floats.
 
-_KEY_RE = _re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_.\-]*)\s*:(?:\s+(.*))?$")
+_KEY_RE = _re.compile(
+    r'^(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\']|\'\')*)\''  # "double" or 'single' quoted key
+    r"|([^\s\"'#\[\]{},&*!|>%@`\-][^:#]*?))"  # or a plain key (spaces/non-ASCII ok)
+    r"\s*:(?:\s+(.*))?$")
 _INT_RE = _re.compile(r"^[+-]?\d+$")
 _FLOAT_RE = _re.compile(r"^[+-]?(\d+\.\d*|\.\d+|\d+)([eE][+-]?\d+)?$")
 _DQ_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "a": "\x07", "b": "\b",
@@ -200,10 +209,24 @@ def _parse_block(lines: List[str]) -> Any:
     lines = [l[base:] for l in lines]
     if lines[0].startswith("-"):
         return _parse_sequence(lines)
-    if _KEY_RE.match(lines[0]):
+    if _split_key(lines[0]):
         return _parse_mapping(lines)
     # A plain scalar continued onto indented lines: YAML folds them with spaces.
     return _parse_inline(" ".join(l.strip() for l in lines))
+
+
+def _split_key(line: str) -> Optional[Tuple[str, str]]:
+    """(key, raw value) for a `key: value` line, or None if it isn't one."""
+    m = _KEY_RE.match(line)
+    if not m:
+        return None
+    if m.group(1) is not None:
+        key = _unquote_double('"' + m.group(1) + '"')
+    elif m.group(2) is not None:
+        key = m.group(2).replace("''", "'")
+    else:
+        key = m.group(3).rstrip()
+    return key, m.group(4) or ""
 
 
 def _children(lines: List[str], start: int, allow_dash: bool) -> Tuple[List[str], int]:
@@ -220,12 +243,12 @@ def _parse_mapping(lines: List[str]) -> Dict[str, Any]:
     result: Dict[str, Any] = {}
     i = 0
     while i < len(lines):
-        m = _KEY_RE.match(lines[i])
+        kv = _split_key(lines[i])
         # A trailing comment (`tags:  # note`) must not hide the block below.
-        rest = _strip_comment(m.group(2) or "") if m else ""
-        child, nxt = _children(lines, i + 1, allow_dash=bool(m) and not rest.strip())
-        if m:
-            result[m.group(1)] = _parse_inline(rest) if rest.strip() else _parse_block(child)
+        rest = _strip_comment(kv[1]) if kv else ""
+        child, nxt = _children(lines, i + 1, allow_dash=bool(kv) and not rest.strip())
+        if kv:
+            result[kv[0]] = _parse_inline(rest) if rest.strip() else _parse_block(child)
         i = nxt
     return result
 
@@ -245,7 +268,7 @@ def _parse_sequence(lines: List[str]) -> List[Any]:
 def _parse_item(head: str, child: List[str], column: int) -> Any:
     if not head:
         return _parse_block(child)
-    if head[0] not in "\"'[{" and _KEY_RE.match(head):
+    if head[0] not in "[{" and _split_key(head):
         # A mapping item: its first key sits on the dash line.
         return _parse_block([" " * column + head] + child)
     return _parse_inline(head)
@@ -261,7 +284,7 @@ def _strip_comment(s: str) -> str:
                 continue
             if ch == quote:
                 quote = None
-        elif ch in "\"'":
+        elif ch in "\"'" and (i == 0 or s[i - 1] in " \t,[{"):
             quote = ch
         elif ch == "#" and (i == 0 or s[i - 1] in " \t"):
             return s[:i]
@@ -315,8 +338,8 @@ def _split_flow(inner: str) -> List[str]:
                 i += 1
             elif ch == quote:
                 quote = None
-        elif ch in "\"'":
-            quote = ch
+        elif ch in "\"'" and not "".join(buf[:-1]).strip():
+            quote = ch  # only a quote that starts the item opens a string
         elif ch in "[{":
             depth += 1
         elif ch in "]}":

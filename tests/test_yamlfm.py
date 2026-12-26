@@ -166,3 +166,33 @@ def test_fallback_value_on_next_line_is_a_scalar(monkeypatch):
 def test_fallback_skips_garbage_lines_at_top_level(monkeypatch):
     monkeypatch.setattr(yamlfm, "_pyyaml", None)
     assert yamlfm.parse("not a key line\ntype: T\n") == {"type": "T"}
+
+
+# --- Batch B, phase 2: number-like strings, unusual keys, apostrophes --------
+
+@pytest.mark.parametrize("value", ["=", "<<", "0x1A", "0b10", "0o17", "1_000", "1_", ".inf",
+                                   "-.inf", ".NaN", "2024_01", "1:20", "+12", "1e3"])
+def test_number_like_and_special_strings_roundtrip(parser_mode, value):
+    assert _roundtrip({"type": "T", "title": value})["title"] == value
+
+
+def test_fallback_reads_unusual_and_quoted_keys(monkeypatch):
+    monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    fm = yamlfm.parse("títle: x\nMy Key: v\n\"type\": Table\n'q''k': w\n")
+    assert fm == {"títle": "x", "My Key": "v", "type": "Table", "q'k": "w"}
+
+
+def test_fallback_nested_mapping_with_unusual_first_key(monkeypatch):
+    monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    assert yamlfm.parse("x:\n  My Key: v\n  other: w\n") == {"x": {"My Key": "v", "other": "w"}}
+
+
+def test_fallback_apostrophes_inside_plain_values(monkeypatch):
+    monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    fm = yamlfm.parse("title: Bob's guide # note\ntags: [Bob's, Alice]\n")
+    assert fm == {"title": "Bob's guide", "tags": ["Bob's", "Alice"]}
+
+
+def test_fallback_sequence_item_with_quoted_key(monkeypatch):
+    monkeypatch.setattr(yamlfm, "_pyyaml", None)
+    assert yamlfm.parse('s:\n  - "a": 1\n    b: 2\n') == {"s": [{"a": 1, "b": 2}]}
